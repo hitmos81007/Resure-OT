@@ -1,0 +1,35 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+!lab/certs/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+apps/web/dist/
+apps/web/.vite/
+playwright-report/
+test-results/
+
+# Runtime / Dataset / Logs
+lab/runtime_data/
+lab/logs/
+*.log
+dataset_cache/
+.DS_Store
+Thumbs.db
