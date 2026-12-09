@@ -33,3 +33,5 @@ lab/logs/
 dataset_cache/
 .DS_Store
 Thumbs.db
+
+*.tsbuildinfo
