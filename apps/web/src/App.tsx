@@ -66,6 +66,8 @@ export function App() {
   const [catalog, setCatalog] = useState<DemoCatalog | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [loadingInit, setLoadingInit] = useState<boolean>(true);
+  const [loadingModel, setLoadingModel] = useState<boolean>(true);
+  const [modelError, setModelError] = useState<string | null>(null);
 
   const initAbortRef = useRef<AbortController | null>(null);
   const solveAbortRef = useRef<AbortController | null>(null);
@@ -92,24 +94,33 @@ export function App() {
     initAbortRef.current = controller;
 
     setLoadingInit(true);
+    setLoadingModel(true);
     setApiError(null);
+    setModelError(null);
     setReadiness(null);
     setCapabilities(null);
 
+    // 1. Load capabilities & readiness independently so a cold-starting model never marks API unavailable
     try {
-      const [readyRes, capRes, modelsRes] = await Promise.all([
+      const [readyRes, capRes] = await Promise.all([
         api.getReadiness(controller.signal),
         api.getCapabilities(controller.signal),
-        api.getModels(controller.signal),
       ]);
       setReadiness(readyRes);
       setCapabilities(capRes);
-      setModel(modelsRes.models[0] ?? null);
 
       if (capRes.demo_enabled) {
-        const catRes = await api.getDemoCatalog(controller.signal);
-        setCatalog(catRes);
-        setKeyIdOverride(catRes.sample_artifact.key_id);
+        api
+          .getDemoCatalog(controller.signal)
+          .then((catRes) => {
+            setCatalog(catRes);
+            setKeyIdOverride(catRes.sample_artifact.key_id);
+          })
+          .catch((err) => {
+            if (!isAbortError(err)) {
+              setVerifyError(err instanceof Error ? err.message : "Failed to load demo catalog.");
+            }
+          });
       } else {
         setCatalog(null);
       }
@@ -117,9 +128,30 @@ export function App() {
       if (!isAbortError(err)) {
         setApiError(err instanceof Error ? err.message : "Unable to reach backend API.");
       }
+      if (initAbortRef.current === controller) {
+        setLoadingInit(false);
+        setLoadingModel(false);
+      }
+      return;
     } finally {
       if (initAbortRef.current === controller) {
         setLoadingInit(false);
+      }
+    }
+
+    // 2. Load SimBench model metadata (60s timeout + bounded retry for cold-start)
+    try {
+      const modelsRes = await api.getModels(controller.signal);
+      setModel(modelsRes.models[0] ?? null);
+      const updatedReady = await api.getReadiness(controller.signal);
+      setReadiness(updatedReady);
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setModelError(err instanceof Error ? err.message : "SimBench model failed to initialize.");
+      }
+    } finally {
+      if (initAbortRef.current === controller) {
+        setLoadingModel(false);
       }
     }
   }
@@ -237,6 +269,8 @@ export function App() {
               <StatusPill tone="muted" label="Probing API..." />
             ) : apiError ? (
               <StatusPill tone="failed" label="API Unavailable" />
+            ) : loadingModel || readiness?.api_status === "initializing" ? (
+              <StatusPill tone="review" label="Initializing Model..." />
             ) : readiness?.api_status === "ready" ? (
               <StatusPill tone="verified" label="API Connected (Partial Foundation)" />
             ) : (
@@ -258,6 +292,20 @@ export function App() {
         {apiError && (
           <div className="rounded-lg border border-[#FF7777]/40 bg-[#FF7777]/10 p-4 text-sm text-[#FF7777]">
             <strong>Backend unreachable ({API_BASE_URL}):</strong> {apiError}
+          </div>
+        )}
+
+        {!apiError && (loadingModel || readiness?.api_status === "initializing") && (
+          <div className="rounded-lg border border-[#E8B35A]/40 bg-[#E8B35A]/10 p-3 text-xs text-[#E8B35A]">
+            <strong>Backend API online:</strong> SimBench distribution model (
+            <span className="font-mono">1-LV-rural1--0-sw</span>) is initializing on cold start. Cryptographic
+            verification is ready immediately.
+          </div>
+        )}
+
+        {!apiError && modelError && (
+          <div className="rounded-lg border border-[#FF7777]/40 bg-[#FF7777]/10 p-3 text-xs text-[#FF7777]">
+            <strong>Model initialization notice:</strong> {modelError}
           </div>
         )}
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import threading
+import time
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -83,6 +85,103 @@ def _compute_network_fingerprint(net: Any, model_id: str) -> str:
     return h.hexdigest()
 
 
+# Thread-safe single-flight model initialization state
+_init_lock = threading.Lock()
+_init_done_event = threading.Event()
+_init_state: str = "UNINITIALIZED"  # UNINITIALIZED | INITIALIZING | READY | FAILED
+_init_error: str | None = None
+_init_duration_s: float | None = None
+_cached_net: Any = None
+_cached_summary: ModelSummary | None = None
+
+
+def _run_single_flight_init() -> None:
+    global _init_state, _init_error, _init_duration_s, _cached_net, _cached_summary
+    t0 = time.monotonic()
+    try:
+        net = sb.get_simbench_net(SUPPORTED_SIMBENCH_CODE)
+        profile_keys = sorted(list(net.profiles.keys())) if hasattr(net, "profiles") else []
+        summary = ModelSummary(
+            model_id=SUPPORTED_SIMBENCH_CODE,
+            dataset_name="SimBench",
+            simbench_version=sb.__version__,
+            pandapower_version=pp.__version__,
+            buses=int(len(net.bus)),
+            lines=int(len(net.line)),
+            loads=int(len(net.load)),
+            sgens=int(len(net.sgen)),
+            ext_grids=int(len(net.ext_grid)),
+            switches=int(len(net.switch)),
+            profile_keys=profile_keys,
+            model_fingerprint=_compute_network_fingerprint(net, SUPPORTED_SIMBENCH_CODE),
+        )
+        with _init_lock:
+            _cached_net = net
+            _cached_summary = summary
+            _init_duration_s = round(time.monotonic() - t0, 3)
+            _init_error = None
+            _init_state = "READY"
+    except Exception as exc:
+        with _init_lock:
+            _init_duration_s = round(time.monotonic() - t0, 3)
+            _init_error = str(exc)
+            _init_state = "FAILED"
+    finally:
+        _init_done_event.set()
+
+
+def start_background_model_init() -> None:
+    """Trigger non-blocking single-flight model preloading in a daemon thread."""
+    global _init_state
+    with _init_lock:
+        if _init_state in ("INITIALIZING", "READY"):
+            return
+        _init_done_event.clear()
+        _init_state = "INITIALIZING"
+        t = threading.Thread(target=_run_single_flight_init, name="simbench-init", daemon=True)
+        t.start()
+
+
+def get_model_init_state() -> dict[str, Any]:
+    """Return immediate non-blocking snapshot of model initialization state."""
+    with _init_lock:
+        return {
+            "state": _init_state,
+            "model_id": SUPPORTED_SIMBENCH_CODE,
+            "duration_seconds": _init_duration_s,
+            "error": _init_error,
+            "summary": _cached_summary,
+        }
+
+
+def ensure_model_initialized(timeout_seconds: float = 55.0) -> ModelSummary:
+    """Wait for single-flight initialization to complete, starting it if needed."""
+    start_background_model_init()
+    completed = _init_done_event.wait(timeout=timeout_seconds)
+    snapshot = get_model_init_state()
+    if not completed or snapshot["state"] == "INITIALIZING":
+        raise TimeoutError(f"SimBench model '{SUPPORTED_SIMBENCH_CODE}' is still initializing.")
+    if snapshot["state"] == "FAILED" or snapshot["summary"] is None:
+        raise RuntimeError(snapshot["error"] or "SimBench model initialization failed.")
+    return snapshot["summary"]
+
+
+@lru_cache(maxsize=2)
+def _load_base_simbench_net(model_id: str) -> Any:
+    if model_id == SUPPORTED_SIMBENCH_CODE:
+        ensure_model_initialized()
+        with _init_lock:
+            if _cached_net is not None:
+                return _cached_net
+    return sb.get_simbench_net(model_id)
+
+
+def get_model_metadata(model_id: str = SUPPORTED_SIMBENCH_CODE) -> ModelSummary:
+    if model_id != SUPPORTED_SIMBENCH_CODE:
+        raise ValueError(f"Unsupported model_id '{model_id}'. Supported: '{SUPPORTED_SIMBENCH_CODE}'.")
+    return ensure_model_initialized()
+
+
 def compute_weighted_peak_step(net: Any) -> int:
     """Compute the time-step index that maximizes network-weighted active load (MW)."""
     load_df = net.profiles["load"]
@@ -140,34 +239,6 @@ def _apply_profile_step(net: Any, step_spec: int | str | None) -> tuple[int | No
                     applied_sgens += 1
 
     return step_idx, applied_loads, applied_sgens
-
-
-@lru_cache(maxsize=2)
-def _load_base_simbench_net(model_id: str) -> Any:
-    return sb.get_simbench_net(model_id)
-
-
-@lru_cache(maxsize=4)
-def get_model_metadata(model_id: str = SUPPORTED_SIMBENCH_CODE) -> ModelSummary:
-    if model_id != SUPPORTED_SIMBENCH_CODE:
-        raise ValueError(f"Unsupported model_id '{model_id}'. Supported: '{SUPPORTED_SIMBENCH_CODE}'.")
-
-    net = _load_base_simbench_net(model_id)
-    profile_keys = sorted(list(net.profiles.keys())) if hasattr(net, "profiles") else []
-    return ModelSummary(
-        model_id=model_id,
-        dataset_name="SimBench",
-        simbench_version=sb.__version__,
-        pandapower_version=pp.__version__,
-        buses=int(len(net.bus)),
-        lines=int(len(net.line)),
-        loads=int(len(net.load)),
-        sgens=int(len(net.sgen)),
-        ext_grids=int(len(net.ext_grid)),
-        switches=int(len(net.switch)),
-        profile_keys=profile_keys,
-        model_fingerprint=_compute_network_fingerprint(net, model_id),
-    )
 
 
 def solve_benchmark_model(

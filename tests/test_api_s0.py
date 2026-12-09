@@ -38,6 +38,11 @@ async def test_health_and_readiness_honest_even_when_env_configured() -> None:
         with patch.object(api_main.settings, "supabase_url", "https://example.supabase.co"), patch.object(
             api_main.settings, "openplc_sandbox_url", "https://127.0.0.1:8444"
         ):
+            r_ready_early = await client.get("/health/ready")
+            assert r_ready_early.status_code == 200
+            assert r_ready_early.json()["api_status"] in ("initializing", "ready")
+
+            api_main.ensure_model_initialized()
             r_ready = await client.get("/health/ready")
             assert r_ready.status_code == 200
             body = r_ready.json()
@@ -249,3 +254,39 @@ async def test_request_size_bounds_and_rate_limit() -> None:
             assert (await client.post("/api/v1/verify/report", json=payload)).status_code == 200
             assert (await client.post("/api/v1/verify/report", json=payload)).status_code == 429
         api_main._rate_buckets.clear()
+
+
+@pytest.mark.asyncio
+async def test_readiness_initializing_and_failed_states() -> None:
+    async with _client() as client:
+        with patch.object(
+            api_main,
+            "get_model_init_state",
+            return_value={
+                "state": "INITIALIZING",
+                "model_id": "1-LV-rural1--0-sw",
+                "duration_seconds": None,
+                "error": None,
+                "summary": None,
+            },
+        ):
+            r_init = await client.get("/health/ready")
+            assert r_init.status_code == 200
+            assert r_init.json()["api_status"] == "initializing"
+            assert r_init.json()["checks"]["simbench_pandapower"]["status"] == "initializing"
+
+        with patch.object(
+            api_main,
+            "get_model_init_state",
+            return_value={
+                "state": "FAILED",
+                "model_id": "1-LV-rural1--0-sw",
+                "duration_seconds": 1.2,
+                "error": "Simulated load error",
+                "summary": None,
+            },
+        ):
+            r_fail = await client.get("/health/ready")
+            assert r_fail.status_code == 200
+            assert r_fail.json()["api_status"] == "degraded"
+            assert r_fail.json()["checks"]["simbench_pandapower"]["status"] == "failed"

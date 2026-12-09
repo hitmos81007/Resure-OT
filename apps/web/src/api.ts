@@ -150,54 +150,70 @@ export interface IntegrityResult {
 
 async function fetchJson<T>(
   path: string,
-  init?: RequestInit & { timeoutMs?: number }
+  init?: RequestInit & { timeoutMs?: number; retries?: number }
 ): Promise<T> {
   const timeoutMs = init?.timeoutMs ?? 15000;
-  const controller = new AbortController();
-  const externalSignal = init?.signal;
+  const maxRetries = init?.retries ?? 0;
 
-  const onExternalAbort = () => controller.abort(externalSignal?.reason);
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort(externalSignal.reason);
-    } else {
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-  }
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const externalSignal = init?.signal;
 
-  let timedOut = false;
-  const timer = window.setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
-  }, timeoutMs);
-
-  try {
-    const resp = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      let msg = `HTTP ${resp.status}`;
-      try {
-        const errBody = (await resp.json()) as { message?: string; detail?: string };
-        msg = errBody.message || errBody.detail || msg;
-      } catch {
-        // ignore JSON parse errors
-      }
-      throw new Error(msg);
-    }
-    return (await resp.json()) as T;
-  } catch (err) {
-    if (timedOut) {
-      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
-    }
-    throw err;
-  } finally {
-    window.clearTimeout(timer);
+    const onExternalAbort = () => controller.abort(externalSignal?.reason);
     if (externalSignal) {
-      externalSignal.removeEventListener("abort", onExternalAbort);
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    try {
+      const resp = await fetch(`${API_BASE_URL}${path}`, {
+        ...init,
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        let msg = `HTTP ${resp.status}`;
+        try {
+          const errBody = (await resp.json()) as { message?: string; detail?: string };
+          msg = errBody.message || errBody.detail || msg;
+        } catch {
+          // ignore JSON parse errors
+        }
+        if (resp.status === 503 && attempt < maxRetries) {
+          await new Promise((r) => window.setTimeout(r, 1500));
+          continue;
+        }
+        throw new Error(msg);
+      }
+      return (await resp.json()) as T;
+    } catch (err) {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      if (attempt < maxRetries) {
+        await new Promise((r) => window.setTimeout(r, 1500));
+        continue;
+      }
+      if (timedOut) {
+        throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
   }
+  throw new Error("Unreachable");
 }
 
 export const api = {
@@ -206,7 +222,7 @@ export const api = {
   getCapabilities: (signal?: AbortSignal) =>
     fetchJson<CapabilitiesResponse>("/api/v1/capabilities", { signal, timeoutMs: 15000 }),
   getModels: (signal?: AbortSignal) =>
-    fetchJson<{ models: ModelInfo[] }>("/api/v1/models", { signal, timeoutMs: 15000 }),
+    fetchJson<{ models: ModelInfo[] }>("/api/v1/models", { signal, timeoutMs: 60000, retries: 1 }),
   solveModel: (
     modelId: string,
     payload: { scenario: string; load_scale_pct: number; sgen_scale_pct: number },
@@ -217,7 +233,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       signal,
-      timeoutMs: 25000,
+      timeoutMs: 60000,
     }),
   getDemoCatalog: (signal?: AbortSignal) =>
     fetchJson<DemoCatalog>("/api/v1/demo/catalog", { signal, timeoutMs: 15000 }),

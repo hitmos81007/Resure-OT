@@ -10,6 +10,7 @@ import time
 import uuid
 import zipfile
 from collections import defaultdict, deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,8 +31,10 @@ from services.api.crypto import (
 from services.api.model_engine import (
     SCENARIO_DEFINITIONS,
     SUPPORTED_SIMBENCH_CODE,
-    get_model_metadata,
+    ensure_model_initialized,
+    get_model_init_state,
     solve_benchmark_model,
+    start_background_model_init,
 )
 
 settings = get_settings()
@@ -97,11 +100,18 @@ SAMPLE_SIGNATURE_B64 = signing_service.sign_canonical_manifest(
     SAMPLE_MANIFEST, context="resure-ot:artifact:v1"
 )
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    start_background_model_init()
+    yield
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     docs_url="/api/v1/docs",
     openapi_url="/api/v1/openapi.json",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -242,17 +252,32 @@ def health() -> dict[str, Any]:
 def health_ready() -> dict[str, Any]:
     checks: dict[str, dict[str, Any]] = {}
 
-    try:
-        meta = get_model_metadata(SUPPORTED_SIMBENCH_CODE)
+    init_snap = get_model_init_state()
+    state = init_snap["state"]
+    if state == "READY" and init_snap["summary"] is not None:
+        meta = init_snap["summary"]
         checks["simbench_pandapower"] = {
             "status": "ready",
             "model_id": meta.model_id,
             "simbench_version": meta.simbench_version,
             "pandapower_version": meta.pandapower_version,
             "model_fingerprint": meta.model_fingerprint,
+            "init_duration_seconds": init_snap["duration_seconds"],
         }
-    except Exception as exc:  # pragma: no cover
-        checks["simbench_pandapower"] = {"status": "unavailable", "reason": str(exc)}
+    elif state in ("UNINITIALIZED", "INITIALIZING"):
+        if state == "UNINITIALIZED":
+            start_background_model_init()
+        checks["simbench_pandapower"] = {
+            "status": "initializing",
+            "model_id": init_snap["model_id"],
+            "note": "SimBench network is preloading in background.",
+        }
+    else:
+        checks["simbench_pandapower"] = {
+            "status": "failed",
+            "model_id": init_snap["model_id"],
+            "reason": init_snap["error"] or "Initialization failed",
+        }
 
     checks["cryptography_ed25519"] = {
         "status": "ready",
@@ -272,12 +297,14 @@ def health_ready() -> dict[str, Any]:
         "reason": "Hosted OpenPLC v4 sandbox & Modbus co-simulation are scheduled for Sprint S1; v4.4.0 verified locally in Docker.",
     }
 
-    api_status = (
-        "ready"
-        if checks["simbench_pandapower"]["status"] == "ready"
-        and checks["cryptography_ed25519"]["status"] == "ready"
-        else "degraded"
-    )
+    sb_status = checks["simbench_pandapower"]["status"]
+    if sb_status == "ready" and checks["cryptography_ed25519"]["status"] == "ready":
+        api_status = "ready"
+    elif sb_status == "initializing":
+        api_status = "initializing"
+    else:
+        api_status = "degraded"
+
     return {
         "status": api_status,
         "api_status": api_status,
@@ -321,8 +348,13 @@ def capabilities() -> dict[str, Any]:
 
 
 @app.get("/api/v1/models")
-def list_models() -> dict[str, Any]:
-    meta = get_model_metadata(SUPPORTED_SIMBENCH_CODE)
+async def list_models() -> dict[str, Any]:
+    try:
+        meta = await asyncio.to_thread(ensure_model_initialized, 55.0)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "models": [
             {
