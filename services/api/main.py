@@ -1,25 +1,30 @@
-"""FastAPI entrypoint for ReSure-OT Sprint S0."""
+"""FastAPI entrypoint for ReSure-OT Sprint S0.1."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import math
+import time
 import uuid
 import zipfile
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Any
 
-import httpx
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from services.api.config import get_settings
 from services.api.crypto import (
     SigningService,
     constant_time_hex_equal,
     inspect_zip_safety,
+    is_valid_sha256_hex,
     sha256_hex,
 )
 from services.api.model_engine import (
@@ -33,7 +38,11 @@ settings = get_settings()
 signing_service = SigningService(
     key_id=settings.signing_key_id,
     private_key_b64=settings.signing_private_key_b64,
+    require_persistent=(settings.require_persistent_signing_key or settings.is_hosted_env),
 )
+
+_solve_semaphore = asyncio.Semaphore(settings.max_concurrent_solves)
+_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 
 
 def _build_sample_artifact_bytes() -> bytes:
@@ -104,17 +113,94 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def enforce_request_size_bounds(request: Request, call_next: Any) -> Response:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            length_val = int(content_length)
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "code": "INVALID_CONTENT_LENGTH",
+                    "message": "Malformed Content-Length header.",
+                    "correlation_id": str(uuid.uuid4()),
+                },
+            )
+        is_upload = request.url.path.endswith("/demo/integrity")
+        limit = settings.max_upload_bytes + (512 * 1024) if is_upload else settings.max_json_body_bytes
+        if length_val > limit:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "code": "PAYLOAD_TOO_LARGE",
+                    "message": f"Request body ({length_val} bytes) exceeds limit ({limit} bytes).",
+                    "correlation_id": str(uuid.uuid4()),
+                },
+            )
+    return await call_next(request)
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-    corr_id = str(uuid.uuid4())
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "code": f"HTTP_{exc.status_code}",
             "message": exc.detail,
-            "correlation_id": corr_id,
+            "correlation_id": str(uuid.uuid4()),
         },
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "code": "VALIDATION_ERROR",
+            "message": "Invalid request parameters or non-finite values.",
+            "correlation_id": str(uuid.uuid4()),
+        },
+    )
+
+
+def enforce_rate_limit(request: Request) -> None:
+    limit = settings.rate_limit_requests_per_minute
+    if limit <= 0:
+        return
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    bucket = _rate_buckets[client_ip]
+    while bucket and (now - bucket[0]) > 60.0:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded ({limit} requests/minute). Please retry shortly.",
+        )
+    bucket.append(now)
+
+
+def require_demo_enabled() -> None:
+    if not settings.demo_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Public demo endpoints are disabled in this deployment (DEMO_ENABLED=false).",
+        )
+
+
+def _assert_finite_json(obj: Any) -> None:
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            raise ValueError("Non-finite float values (NaN/Inf) are not permitted.")
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _assert_finite_json(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            _assert_finite_json(v)
 
 
 class ModelSolveRequest(BaseModel):
@@ -122,11 +208,24 @@ class ModelSolveRequest(BaseModel):
     load_scale_pct: float = Field(default=100.0, ge=50.0, le=150.0)
     sgen_scale_pct: float = Field(default=100.0, ge=0.0, le=150.0)
 
+    @field_validator("load_scale_pct", "sgen_scale_pct")
+    @classmethod
+    def must_be_finite(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("Value must be finite.")
+        return v
+
 
 class ReportVerifyRequest(BaseModel):
     report_payload: dict[str, Any]
     signature_b64: str
     key_id: str
+
+    @field_validator("report_payload")
+    @classmethod
+    def report_must_be_finite(cls, v: dict[str, Any]) -> dict[str, Any]:
+        _assert_finite_json(v)
+        return v
 
 
 @app.get("/health")
@@ -143,7 +242,6 @@ def health() -> dict[str, Any]:
 def health_ready() -> dict[str, Any]:
     checks: dict[str, dict[str, Any]] = {}
 
-    # 1. SimBench + pandapower check
     try:
         meta = get_model_metadata(SUPPORTED_SIMBENCH_CODE)
         checks["simbench_pandapower"] = {
@@ -151,51 +249,39 @@ def health_ready() -> dict[str, Any]:
             "model_id": meta.model_id,
             "simbench_version": meta.simbench_version,
             "pandapower_version": meta.pandapower_version,
+            "model_fingerprint": meta.model_fingerprint,
         }
     except Exception as exc:  # pragma: no cover
         checks["simbench_pandapower"] = {"status": "unavailable", "reason": str(exc)}
 
-    # 2. Ed25519 signing registry
     checks["cryptography_ed25519"] = {
         "status": "ready",
         "key_id": signing_service.key_id,
         "provenance": signing_service.provenance,
     }
 
-    # 3. Supabase (only if configured)
-    if settings.supabase_url:
-        try:
-            with httpx.Client(timeout=3.0) as client:
-                resp = client.get(f"{settings.supabase_url.rstrip('/')}/auth/v1/health")
-            checks["supabase"] = {
-                "status": "ready" if resp.status_code < 500 else "unavailable",
-                "http_status": resp.status_code,
-            }
-        except Exception:
-            checks["supabase"] = {"status": "unavailable", "reason": "Connection failed"}
-    else:
-        checks["supabase"] = {"status": "not_configured"}
+    # Never report unimplemented S1/S2 integrations as ready merely from env configuration
+    checks["supabase"] = {
+        "status": "not_implemented_s2",
+        "configured": bool(settings.supabase_url.strip()),
+        "reason": "Supabase Auth & Vault integration is scheduled for Sprint S2.",
+    }
+    checks["openplc_sandbox"] = {
+        "status": "not_implemented_s1",
+        "configured": bool(settings.openplc_sandbox_url.strip()),
+        "reason": "Hosted OpenPLC v4 sandbox & Modbus co-simulation are scheduled for Sprint S1; v4.4.0 verified locally in Docker.",
+    }
 
-    # 4. OpenPLC v4 Sandbox (only if configured)
-    if settings.openplc_sandbox_url:
-        checks["openplc_sandbox"] = {
-            "status": "configured_private_check_deferred",
-            "note": "Private lab runtime is not exposed publicly.",
-        }
-    else:
-        checks["openplc_sandbox"] = {
-            "status": "unavailable",
-            "reason": "Hosted OpenPLC v4 sandbox not configured in this deployment; verified locally in Docker (v4.4.0).",
-        }
-
-    overall = (
+    api_status = (
         "ready"
         if checks["simbench_pandapower"]["status"] == "ready"
         and checks["cryptography_ed25519"]["status"] == "ready"
         else "degraded"
     )
     return {
-        "status": overall,
+        "status": api_status,
+        "api_status": api_status,
+        "recovery_readiness": "partial_foundation_only",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "checks": checks,
     }
@@ -204,8 +290,9 @@ def health_ready() -> dict[str, Any]:
 @app.get("/api/v1/capabilities")
 def capabilities() -> dict[str, Any]:
     return {
-        "sprint": "S0",
+        "sprint": "S0.1",
         "environment": settings.environment,
+        "demo_enabled": settings.demo_enabled,
         "notice": "Controlled benchmark lab — not connected to a production grid.",
         "capabilities": {
             "simbench_pandapower_solve": {
@@ -214,19 +301,19 @@ def capabilities() -> dict[str, Any]:
                 "scenarios": list(SCENARIO_DEFINITIONS.keys()),
             },
             "artifact_integrity_ed25519": {
-                "available": True,
+                "available": settings.demo_enabled,
                 "execution": False,
                 "max_upload_bytes": settings.max_upload_bytes,
                 "key_provenance": signing_service.provenance,
             },
             "openplc_v4_hosted_execution": {
                 "available": False,
-                "status": "pending_s1_private_host",
+                "status": "planned_s1",
                 "local_verification": "OpenPLC Runtime v4.4.0 verified locally via Docker (REST /api/version, /api/capabilities, JWT auth, /api/ping, /api/status). Editor v4 GUI export pending user setup.",
             },
             "supabase_auth_vault": {
-                "available": bool(settings.supabase_url),
-                "status": "ready" if settings.supabase_url else "not_configured_pending_credentials",
+                "available": False,
+                "status": "planned_s2",
             },
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -250,27 +337,47 @@ def list_models() -> dict[str, Any]:
                 "ext_grids": meta.ext_grids,
                 "switches": meta.switches,
                 "profile_keys": meta.profile_keys,
-                "model_hash": meta.model_hash,
+                "model_fingerprint": meta.model_fingerprint,
                 "scenarios": list(SCENARIO_DEFINITIONS.values()),
             }
         ]
     }
 
 
-@app.post("/api/v1/models/{model_id}/solve")
-def solve_model(model_id: str, req: ModelSolveRequest) -> dict[str, Any]:
+@app.post("/api/v1/models/{model_id}/solve", dependencies=[Depends(enforce_rate_limit)])
+async def solve_model(model_id: str, req: ModelSolveRequest) -> dict[str, Any]:
     try:
-        return solve_benchmark_model(
-            model_id=model_id,
-            scenario=req.scenario,
-            load_scale_pct=req.load_scale_pct,
-            sgen_scale_pct=req.sgen_scale_pct,
+        async with asyncio.timeout(0.25):
+            await _solve_semaphore.acquire()
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Power flow solver busy (concurrency limit reached). Please retry.",
+        ) from exc
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                solve_benchmark_model,
+                model_id=model_id,
+                scenario=req.scenario,
+                load_scale_pct=req.load_scale_pct,
+                sgen_scale_pct=req.sgen_scale_pct,
+            ),
+            timeout=settings.solve_timeout_seconds,
         )
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=f"Power flow calculation exceeded {settings.solve_timeout_seconds}s timeout.",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        _solve_semaphore.release()
 
 
-@app.get("/api/v1/demo/catalog")
+@app.get("/api/v1/demo/catalog", dependencies=[Depends(require_demo_enabled)])
 def demo_catalog() -> dict[str, Any]:
     return {
         "trusted_keys": signing_service.get_trusted_keys(),
@@ -288,7 +395,7 @@ def demo_catalog() -> dict[str, Any]:
     }
 
 
-@app.get("/api/v1/demo/sample-artifact")
+@app.get("/api/v1/demo/sample-artifact", dependencies=[Depends(require_demo_enabled)])
 def download_sample_artifact() -> Response:
     return Response(
         content=SAMPLE_ZIP_BYTES,
@@ -300,7 +407,10 @@ def download_sample_artifact() -> Response:
     )
 
 
-@app.post("/api/v1/demo/integrity")
+@app.post(
+    "/api/v1/demo/integrity",
+    dependencies=[Depends(require_demo_enabled), Depends(enforce_rate_limit)],
+)
 async def verify_demo_integrity(
     file: UploadFile = File(...),
     manifest_json: str = Form(default=""),
@@ -321,12 +431,12 @@ async def verify_demo_integrity(
         max_expanded_bytes=settings.max_archive_expanded_bytes,
     )
 
-    # Default to the vetted sample manifest/signature if caller omits them (convenience for quick UI test)
     if manifest_json.strip():
         try:
             manifest = json.loads(manifest_json)
             if not isinstance(manifest, dict):
                 raise ValueError("Manifest must be a JSON object.")
+            _assert_finite_json(manifest)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=f"Invalid manifest_json: {exc}") from exc
     else:
@@ -343,7 +453,8 @@ async def verify_demo_integrity(
     )
 
     expected_sha256 = str(manifest.get("sha256", ""))
-    digest_match = bool(expected_sha256) and constant_time_hex_equal(observed_sha256, expected_sha256)
+    sha256_format_valid = is_valid_sha256_hex(expected_sha256)
+    digest_match = sha256_format_valid and constant_time_hex_equal(observed_sha256, expected_sha256)
 
     findings: list[dict[str, str]] = []
     if not archive_result.safe:
@@ -351,12 +462,20 @@ async def verify_demo_integrity(
             findings.append({"check_id": "ARCHIVE_SAFETY", "severity": "critical", "message": err})
     if not sig_valid:
         findings.append({"check_id": "ED25519_SIGNATURE", "severity": "critical", "message": sig_message})
-    if not digest_match:
+    if not sha256_format_valid:
+        findings.append(
+            {
+                "check_id": "SHA256_FORMAT_INVALID",
+                "severity": "critical",
+                "message": "Manifest 'sha256' field must be a 64-character hexadecimal string.",
+            }
+        )
+    elif not digest_match:
         findings.append(
             {
                 "check_id": "SHA256_DIGEST",
                 "severity": "critical",
-                "message": f"SHA-256 mismatch: observed {observed_sha256}, expected {expected_sha256 or '<missing>'}.",
+                "message": f"SHA-256 mismatch: observed {observed_sha256}, expected {expected_sha256}.",
             }
         )
 
@@ -383,7 +502,7 @@ async def verify_demo_integrity(
     }
 
 
-@app.post("/api/v1/verify/report")
+@app.post("/api/v1/verify/report", dependencies=[Depends(enforce_rate_limit)])
 def verify_report(req: ReportVerifyRequest) -> dict[str, Any]:
     valid, message = signing_service.verify_canonical_manifest(
         manifest=req.report_payload,

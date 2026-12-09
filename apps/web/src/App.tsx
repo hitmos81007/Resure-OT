@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -55,6 +55,10 @@ function StatusPill({ tone, label }: { tone: StatusTone; label: string }) {
   );
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
 export function App() {
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilitiesResponse | null>(null);
@@ -62,6 +66,10 @@ export function App() {
   const [catalog, setCatalog] = useState<DemoCatalog | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [loadingInit, setLoadingInit] = useState<boolean>(true);
+
+  const initAbortRef = useRef<AbortController | null>(null);
+  const solveAbortRef = useRef<AbortController | null>(null);
+  const verifyAbortRef = useRef<AbortController | null>(null);
 
   // SimBench / pandapower solver state
   const [scenario, setScenario] = useState<string>("baseline");
@@ -79,47 +87,84 @@ export function App() {
   const [integrityResult, setIntegrityResult] = useState<IntegrityResult | null>(null);
 
   async function loadInitial() {
+    initAbortRef.current?.abort();
+    const controller = new AbortController();
+    initAbortRef.current = controller;
+
     setLoadingInit(true);
     setApiError(null);
+    setReadiness(null);
+    setCapabilities(null);
+
     try {
-      const [readyRes, capRes, modelsRes, catRes] = await Promise.all([
-        api.getReadiness(),
-        api.getCapabilities(),
-        api.getModels(),
-        api.getDemoCatalog(),
+      const [readyRes, capRes, modelsRes] = await Promise.all([
+        api.getReadiness(controller.signal),
+        api.getCapabilities(controller.signal),
+        api.getModels(controller.signal),
       ]);
       setReadiness(readyRes);
       setCapabilities(capRes);
       setModel(modelsRes.models[0] ?? null);
-      setCatalog(catRes);
-      setKeyIdOverride(catRes.sample_artifact.key_id);
+
+      if (capRes.demo_enabled) {
+        const catRes = await api.getDemoCatalog(controller.signal);
+        setCatalog(catRes);
+        setKeyIdOverride(catRes.sample_artifact.key_id);
+      } else {
+        setCatalog(null);
+      }
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : "Unable to reach backend API.");
+      if (!isAbortError(err)) {
+        setApiError(err instanceof Error ? err.message : "Unable to reach backend API.");
+      }
     } finally {
-      setLoadingInit(false);
+      if (initAbortRef.current === controller) {
+        setLoadingInit(false);
+      }
     }
   }
 
   useEffect(() => {
     void loadInitial();
+    return () => {
+      initAbortRef.current?.abort();
+      solveAbortRef.current?.abort();
+      verifyAbortRef.current?.abort();
+    };
   }, []);
 
   async function handleSolve(e: React.FormEvent) {
     e.preventDefault();
     if (!model) return;
-    setSolving(true);
+
+    solveAbortRef.current?.abort();
+    const controller = new AbortController();
+    solveAbortRef.current = controller;
+
+    // Clear previous result immediately so stale output never represents a pending or failed run
+    setSolveResult(null);
     setSolveError(null);
+    setSolving(true);
+
     try {
-      const res = await api.solveModel(model.model_id, {
-        scenario,
-        load_scale_pct: loadScale,
-        sgen_scale_pct: sgenScale,
-      });
+      const res = await api.solveModel(
+        model.model_id,
+        {
+          scenario,
+          load_scale_pct: loadScale,
+          sgen_scale_pct: sgenScale,
+        },
+        controller.signal
+      );
       setSolveResult(res);
     } catch (err) {
-      setSolveError(err instanceof Error ? err.message : "Power flow solve failed.");
+      if (!isAbortError(err)) {
+        setSolveError(err instanceof Error ? err.message : "Power flow solve failed.");
+      }
     } finally {
-      setSolving(false);
+      if (solveAbortRef.current === controller) {
+        setSolving(false);
+      }
     }
   }
 
@@ -129,8 +174,16 @@ export function App() {
       setVerifyError("Select a ZIP artifact to verify (never executed on server).");
       return;
     }
-    setVerifying(true);
+
+    verifyAbortRef.current?.abort();
+    const controller = new AbortController();
+    verifyAbortRef.current = controller;
+
+    // Clear previous result immediately so stale output never represents a pending or failed check
+    setIntegrityResult(null);
     setVerifyError(null);
+    setVerifying(true);
+
     try {
       const fd = new FormData();
       fd.append("file", selectedFile);
@@ -141,12 +194,16 @@ export function App() {
       if (keyIdOverride.trim()) {
         fd.append("key_id", keyIdOverride.trim());
       }
-      const res = await api.verifyIntegrity(fd);
+      const res = await api.verifyIntegrity(fd, controller.signal);
       setIntegrityResult(res);
     } catch (err) {
-      setVerifyError(err instanceof Error ? err.message : "Integrity verification failed.");
+      if (!isAbortError(err)) {
+        setVerifyError(err instanceof Error ? err.message : "Integrity verification failed.");
+      }
     } finally {
-      setVerifying(false);
+      if (verifyAbortRef.current === controller) {
+        setVerifying(false);
+      }
     }
   }
 
@@ -167,7 +224,7 @@ export function App() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-semibold tracking-tight">ReSure-OT</h1>
-                <StatusPill tone="muted" label="Sprint S0 Foundation" />
+                <StatusPill tone="muted" label="Sprint S0.1 Foundation" />
               </div>
               <p className="text-xs text-[#94A3B8]">
                 Industrial Cyber-Physical Recovery Assurance Platform — Don&apos;t just restore. Restore with confidence.
@@ -180,8 +237,8 @@ export function App() {
               <StatusPill tone="muted" label="Probing API..." />
             ) : apiError ? (
               <StatusPill tone="failed" label="API Unavailable" />
-            ) : readiness?.status === "ready" ? (
-              <StatusPill tone="verified" label="API Connected" />
+            ) : readiness?.api_status === "ready" ? (
+              <StatusPill tone="verified" label="API Connected (Partial Foundation)" />
             ) : (
               <StatusPill tone="review" label="API Degraded" />
             )}
@@ -232,11 +289,12 @@ export function App() {
               {capabilities?.capabilities.artifact_integrity_ed25519.available ? (
                 <StatusPill tone="verified" label="Available (Non-Executing)" />
               ) : (
-                <StatusPill tone="failed" label="Unavailable" />
+                <StatusPill tone="review" label="Demo Disabled" />
               )}
             </div>
             <p className="mt-2 font-mono text-xs text-[#94A3B8]">
-              Key: {catalog?.sample_artifact.key_id ?? "—"}
+              Key: {catalog?.sample_artifact.key_id ?? "—"} (
+              {capabilities?.capabilities.artifact_integrity_ed25519.key_provenance ?? "—"})
             </p>
           </div>
 
@@ -246,14 +304,7 @@ export function App() {
               <Cpu className="h-4 w-4 text-[#E8B35A]" />
             </div>
             <div className="mt-2">
-              <StatusPill
-                tone={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "verified" : "review"}
-                label={
-                  capabilities?.capabilities.openplc_v4_hosted_execution.available
-                    ? "Connected"
-                    : "Local Verified / Hosted S1"
-                }
-              />
+              <StatusPill tone="review" label="Local Verified / Planned S1" />
             </div>
             <p className="mt-2 text-xs text-[#94A3B8]">
               Docker v4.4.0 verified locally; hosted private runtime &amp; Modbus loop scheduled for Sprint S1.
@@ -266,12 +317,7 @@ export function App() {
               <Lock className="h-4 w-4 text-[#94A3B8]" />
             </div>
             <div className="mt-2">
-              <StatusPill
-                tone={capabilities?.capabilities.supabase_auth_vault.available ? "verified" : "muted"}
-                label={
-                  capabilities?.capabilities.supabase_auth_vault.available ? "Ready" : "Not Configured (S2)"
-                }
-              />
+              <StatusPill tone="muted" label="Planned S2" />
             </div>
             <p className="mt-2 text-xs text-[#94A3B8]">
               Schema migration prepared in <code className="text-[#E2E8F0]">supabase/migrations/</code>.
@@ -294,7 +340,7 @@ export function App() {
               {solveResult && (
                 <StatusPill
                   tone={solveResult.converged ? "verified" : "failed"}
-                  label={solveResult.converged ? "Converged" : "Did Not Converge"}
+                  label={solveResult.converged ? "Converged" : "Inconclusive"}
                 />
               )}
             </div>
@@ -359,7 +405,7 @@ export function App() {
               </div>
             )}
 
-            {solveResult && (
+            {solveResult && solveResult.summary && (
               <div className="mt-5 space-y-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="rounded border border-[#263547] bg-[#0B111B] p-2.5">
@@ -388,7 +434,6 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Bus Voltage Chart */}
                 <div className="h-52 w-full rounded border border-[#263547] bg-[#0B111B] p-3">
                   <div className="mb-1 text-xs text-[#94A3B8]">Bus Voltages (p.u.)</div>
                   <ResponsiveContainer width="100%" height="90%">
@@ -433,65 +478,69 @@ export function App() {
               )}
             </div>
 
-            {catalog && (
-              <div className="mt-4 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="font-medium text-[#E2E8F0]">
-                      Vetted Lab Sample: <span className="font-mono">{catalog.sample_artifact.filename}</span>
-                    </div>
-                    <div className="mt-1 font-mono text-[11px] text-[#94A3B8]">
-                      SHA-256: {catalog.sample_artifact.sha256}
+            {capabilities && !capabilities.demo_enabled ? (
+              <div className="mt-4 rounded border border-[#E8B35A]/40 bg-[#E8B35A]/10 p-3 text-xs text-[#E8B35A]">
+                Public demo integrity endpoints are disabled (`DEMO_ENABLED=false`).
+              </div>
+            ) : (
+              <>
+                {catalog && (
+                  <div className="mt-4 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-[#E2E8F0]">
+                          Vetted Lab Sample: <span className="font-mono">{catalog.sample_artifact.filename}</span>
+                        </div>
+                        <div className="mt-1 font-mono text-[11px] text-[#94A3B8]">
+                          SHA-256: {catalog.sample_artifact.sha256}
+                        </div>
+                      </div>
+                      <a
+                        href={`${API_BASE_URL}${catalog.sample_artifact.download_path}`}
+                        className="inline-flex items-center gap-1.5 rounded border border-[#263547] bg-[#141F2E] px-3 py-1.5 text-xs font-medium text-[#54D9BB] hover:border-[#54D9BB]/50"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download Sample ZIP
+                      </a>
                     </div>
                   </div>
-                  <a
-                    href={`${API_BASE_URL}${catalog.sample_artifact.download_path}`}
-                    className="inline-flex items-center gap-1.5 rounded border border-[#263547] bg-[#141F2E] px-3 py-1.5 text-xs font-medium text-[#54D9BB] hover:border-[#54D9BB]/50"
+                )}
+
+                <form onSubmit={(e) => void handleVerifyIntegrity(e)} className="mt-4 space-y-3">
+                  <label className="block text-xs">
+                    <span className="text-[#94A3B8]">Upload ZIP Artifact (Max 10 MiB, bounded inspection only)</span>
+                    <div className="mt-1 flex items-center gap-2">
+                      <input
+                        type="file"
+                        accept=".zip"
+                        onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                        className="w-full rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5 text-xs text-[#E2E8F0] file:mr-3 file:rounded file:border-0 file:bg-[#263547] file:px-2.5 file:py-1 file:text-xs file:text-[#E2E8F0]"
+                      />
+                    </div>
+                  </label>
+
+                  <label className="block text-xs">
+                    <span className="text-[#94A3B8]">Trusted Signer Key ID</span>
+                    <input
+                      type="text"
+                      value={keyIdOverride}
+                      onChange={(e) => setKeyIdOverride(e.target.value)}
+                      placeholder="resure-ot-lab-key-1"
+                      className="mt-1 w-full rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5 font-mono text-xs text-[#E2E8F0]"
+                    />
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={verifying || !selectedFile}
+                    className="inline-flex items-center gap-2 rounded-md bg-[#54D9BB] px-4 py-2 text-xs font-semibold text-[#0B111B] hover:bg-[#54D9BB]/90 disabled:opacity-50"
                   >
-                    <Download className="h-3.5 w-3.5" />
-                    Download Sample ZIP
-                  </a>
-                </div>
-                <p className="mt-2 text-[11px] text-[#94A3B8]">
-                  Test tamper detection: upload the downloaded ZIP as-is for <code className="text-[#54D9BB]">PASS_DEFINED_CHECKS</code>,
-                  or modify any byte / change the Key ID below to trigger <code className="text-[#FF7777]">REJECT</code>.
-                </p>
-              </div>
+                    <Upload className="h-3.5 w-3.5" />
+                    {verifying ? "Verifying..." : "Verify SHA-256 & Ed25519 Signature"}
+                  </button>
+                </form>
+              </>
             )}
-
-            <form onSubmit={(e) => void handleVerifyIntegrity(e)} className="mt-4 space-y-3">
-              <label className="block text-xs">
-                <span className="text-[#94A3B8]">Upload ZIP Artifact (Max 10 MiB, bounded inspection only)</span>
-                <div className="mt-1 flex items-center gap-2">
-                  <input
-                    type="file"
-                    accept=".zip"
-                    onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                    className="w-full rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5 text-xs text-[#E2E8F0] file:mr-3 file:rounded file:border-0 file:bg-[#263547] file:px-2.5 file:py-1 file:text-xs file:text-[#E2E8F0]"
-                  />
-                </div>
-              </label>
-
-              <label className="block text-xs">
-                <span className="text-[#94A3B8]">Trusted Signer Key ID</span>
-                <input
-                  type="text"
-                  value={keyIdOverride}
-                  onChange={(e) => setKeyIdOverride(e.target.value)}
-                  placeholder="resure-ot-lab-key-1"
-                  className="mt-1 w-full rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5 font-mono text-xs text-[#E2E8F0]"
-                />
-              </label>
-
-              <button
-                type="submit"
-                disabled={verifying || !selectedFile}
-                className="inline-flex items-center gap-2 rounded-md bg-[#54D9BB] px-4 py-2 text-xs font-semibold text-[#0B111B] hover:bg-[#54D9BB]/90 disabled:opacity-50"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {verifying ? "Verifying..." : "Verify SHA-256 & Ed25519 Signature"}
-              </button>
-            </form>
 
             {verifyError && (
               <div className="mt-4 rounded border border-[#FF7777]/40 bg-[#FF7777]/10 p-3 text-xs text-[#FF7777]">
@@ -534,7 +583,10 @@ export function App() {
                 <div className="rounded border border-[#263547] bg-[#0B111B] p-3 font-mono text-[11px] text-[#94A3B8] space-y-1">
                   <div>observed_sha256: {integrityResult.observed_sha256}</div>
                   <div>expected_sha256: {integrityResult.expected_sha256}</div>
-                  <div>entries ({integrityResult.archive_safety.entry_count}): {integrityResult.archive_safety.entries.join(", ") || "none"}</div>
+                  <div>
+                    entries ({integrityResult.archive_safety.entry_count}):{" "}
+                    {integrityResult.archive_safety.entries.join(", ") || "none"}
+                  </div>
                 </div>
 
                 {integrityResult.findings.length > 0 && (

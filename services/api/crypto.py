@@ -8,8 +8,10 @@ import hmac
 import io
 import json
 import posixpath
+import re
 import stat
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,15 +27,27 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
 
 def sha256_hex(data: bytes) -> str:
     """Compute lowercase hexadecimal SHA-256 digest of exact bytes."""
     return hashlib.sha256(data).hexdigest()
 
 
+def is_valid_sha256_hex(value: str) -> bool:
+    return bool(SHA256_HEX_RE.match(value.lower()))
+
+
 def canonical_json_bytes(payload: dict[str, Any]) -> bytes:
-    """Serialize dictionary to canonical UTF-8 JSON (sorted keys, fixed separators)."""
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    """Serialize dictionary to canonical UTF-8 JSON (sorted keys, fixed separators, finite numbers only)."""
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -48,15 +62,29 @@ class KeyRegistryEntry:
 class SigningService:
     """Manages server-side Ed25519 signing and trusted public key verification."""
 
-    def __init__(self, key_id: str, private_key_b64: str = "") -> None:
+    def __init__(
+        self,
+        key_id: str,
+        private_key_b64: str = "",
+        require_persistent: bool = False,
+    ) -> None:
         self.key_id = key_id
         if private_key_b64.strip():
-            raw = base64.b64decode(private_key_b64.strip())
-            self._private_key = Ed25519PrivateKey.from_private_bytes(raw)
+            try:
+                raw = base64.b64decode(private_key_b64.strip(), validate=True)
+                if len(raw) != 32:
+                    raise ValueError("Ed25519 private key must be exactly 32 raw bytes.")
+                self._private_key = Ed25519PrivateKey.from_private_bytes(raw)
+            except Exception as exc:
+                raise RuntimeError(f"Invalid SIGNING_PRIVATE_KEY_B64 configuration: {exc}") from exc
             self.provenance = "configured_server_key"
         else:
+            if require_persistent:
+                raise RuntimeError(
+                    "SIGNING_PRIVATE_KEY_B64 is required when require_persistent_signing_key=True or in hosted environments."
+                )
             self._private_key = Ed25519PrivateKey.generate()
-            self.provenance = "ephemeral_process_key"
+            self.provenance = "ephemeral_local_dev_only"
 
         self._public_key = self._private_key.public_key()
         pub_raw = self._public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -118,8 +146,8 @@ class SigningService:
             msg = context.encode("utf-8") + b"\x00" + canonical_json_bytes(manifest)
             pub_key.verify(sig_bytes, msg)
             return True, "Valid Ed25519 signature verified against trusted key registry."
-        except (ValueError, InvalidSignature):
-            return False, "Ed25519 signature verification failed (invalid signature or altered manifest)."
+        except (ValueError, InvalidSignature, TypeError):
+            return False, "Ed25519 signature verification failed (invalid signature, malformed payload, or altered manifest)."
 
 
 @dataclass(frozen=True)
@@ -154,7 +182,6 @@ def inspect_zip_safety(
 
             for info in infos:
                 name = info.filename
-                # Check symlinks via Unix external_attr mode
                 unix_mode = (info.external_attr >> 16) & 0xFFFF
                 if stat.S_ISLNK(unix_mode):
                     errors.append(f"Symlink entry rejected: {name}")
@@ -179,6 +206,10 @@ def inspect_zip_safety(
                     errors.append(f"Nested archive rejected: {name}")
                     continue
 
+                if info.file_size < 0:
+                    errors.append(f"Invalid negative file size in archive: {name}")
+                    continue
+
                 total_expanded += info.file_size
                 if total_expanded > max_expanded_bytes:
                     errors.append(
@@ -187,7 +218,7 @@ def inspect_zip_safety(
                     break
 
                 entries.append(normalized)
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zlib.error, ValueError, RuntimeError):
         errors.append("Invalid or corrupted ZIP archive.")
         return ArchiveInspectionResult(False, 0, 0, [], errors)
 

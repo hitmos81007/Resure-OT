@@ -1,9 +1,10 @@
 # Local isolated OpenPLC Runtime v4 lab environment (localhost-bound only)
+# Operational and Sandbox runtimes are strictly separated on distinct Docker networks.
 # Do NOT expose ports 8443, 8444, 502, or 503 publicly.
 
 services:
   openplc-operational:
-    image: ghcr.io/autonomy-logic/openplc-runtime:latest
+    image: ghcr.io/autonomy-logic/openplc-runtime@sha256:b9f9ba95151c40a1eaa761145b71868379df75454453b1b238ce52893844a7ba
     container_name: resure-openplc-operational
     ports:
       - "127.0.0.1:8443:8443"
@@ -11,14 +12,17 @@ services:
     cap_add:
       - SYS_NICE
       - SYS_RESOURCE
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
     volumes:
       - openplc-operational-data:/var/run/runtime
     networks:
-      - resure-lab-net
+      - resure-op-net
     restart: unless-stopped
 
   openplc-sandbox:
-    image: ghcr.io/autonomy-logic/openplc-runtime:latest
+    image: ghcr.io/autonomy-logic/openplc-runtime@sha256:b9f9ba95151c40a1eaa761145b71868379df75454453b1b238ce52893844a7ba
     container_name: resure-openplc-sandbox
     ports:
       - "127.0.0.1:8444:8443"
@@ -26,15 +30,22 @@ services:
     cap_add:
       - SYS_NICE
       - SYS_RESOURCE
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
     volumes:
       - openplc-sandbox-data:/var/run/runtime
     networks:
-      - resure-lab-net
+      - resure-sandbox-net
     restart: unless-stopped
 
 networks:
-  resure-lab-net:
+  resure-op-net:
     driver: bridge
+    internal: true
+  resure-sandbox-net:
+    driver: bridge
+    internal: true
 
 volumes:
   openplc-operational-data:

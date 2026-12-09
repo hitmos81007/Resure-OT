@@ -4,6 +4,8 @@ export const API_BASE_URL =
 
 export interface ReadinessResponse {
   status: string;
+  api_status: string;
+  recovery_readiness: string;
   timestamp: string;
   checks: Record<string, Record<string, unknown>>;
 }
@@ -11,6 +13,7 @@ export interface ReadinessResponse {
 export interface CapabilitiesResponse {
   sprint: string;
   environment: string;
+  demo_enabled: boolean;
   notice: string;
   capabilities: {
     simbench_pandapower_solve: {
@@ -55,7 +58,7 @@ export interface ModelInfo {
   ext_grids: number;
   switches: number;
   profile_keys: string[];
-  model_hash: string;
+  model_fingerprint: string;
   scenarios: ModelScenario[];
 }
 
@@ -80,11 +83,15 @@ export interface SolveResult {
   model_id: string;
   scenario: string;
   applied_profile_step: number | null;
+  applied_load_profiles_count: number;
+  applied_sgen_profiles_count: number;
   load_scale_pct: number;
   sgen_scale_pct: number;
   simbench_version: string;
   pandapower_version: string;
   converged: boolean;
+  decision: string;
+  error?: string;
   summary: {
     vm_pu_min: number;
     vm_pu_max: number;
@@ -93,7 +100,7 @@ export interface SolveResult {
     total_sgen_p_mw: number;
     ext_grid_p_mw: number;
     ext_grid_q_mvar: number;
-  };
+  } | null;
   buses: BusResult[];
   lines: LineResult[];
   limitations: string[];
@@ -141,38 +148,84 @@ export interface IntegrityResult {
   note: string;
 }
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${API_BASE_URL}${path}`, init);
-  if (!resp.ok) {
-    let msg = `HTTP ${resp.status}`;
-    try {
-      const errBody = (await resp.json()) as { message?: string; detail?: string };
-      msg = errBody.message || errBody.detail || msg;
-    } catch {
-      // ignore JSON parse errors
+async function fetchJson<T>(
+  path: string,
+  init?: RequestInit & { timeoutMs?: number }
+): Promise<T> {
+  const timeoutMs = init?.timeoutMs ?? 15000;
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
-    throw new Error(msg);
   }
-  return (await resp.json()) as T;
+
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  try {
+    const resp = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try {
+        const errBody = (await resp.json()) as { message?: string; detail?: string };
+        msg = errBody.message || errBody.detail || msg;
+      } catch {
+        // ignore JSON parse errors
+      }
+      throw new Error(msg);
+    }
+    return (await resp.json()) as T;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 }
 
 export const api = {
-  getReadiness: () => fetchJson<ReadinessResponse>("/health/ready"),
-  getCapabilities: () => fetchJson<CapabilitiesResponse>("/api/v1/capabilities"),
-  getModels: () => fetchJson<{ models: ModelInfo[] }>("/api/v1/models"),
+  getReadiness: (signal?: AbortSignal) =>
+    fetchJson<ReadinessResponse>("/health/ready", { signal, timeoutMs: 15000 }),
+  getCapabilities: (signal?: AbortSignal) =>
+    fetchJson<CapabilitiesResponse>("/api/v1/capabilities", { signal, timeoutMs: 15000 }),
+  getModels: (signal?: AbortSignal) =>
+    fetchJson<{ models: ModelInfo[] }>("/api/v1/models", { signal, timeoutMs: 15000 }),
   solveModel: (
     modelId: string,
-    payload: { scenario: string; load_scale_pct: number; sgen_scale_pct: number }
+    payload: { scenario: string; load_scale_pct: number; sgen_scale_pct: number },
+    signal?: AbortSignal
   ) =>
     fetchJson<SolveResult>(`/api/v1/models/${encodeURIComponent(modelId)}/solve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 25000,
     }),
-  getDemoCatalog: () => fetchJson<DemoCatalog>("/api/v1/demo/catalog"),
-  verifyIntegrity: (formData: FormData) =>
+  getDemoCatalog: (signal?: AbortSignal) =>
+    fetchJson<DemoCatalog>("/api/v1/demo/catalog", { signal, timeoutMs: 15000 }),
+  verifyIntegrity: (formData: FormData, signal?: AbortSignal) =>
     fetchJson<IntegrityResult>("/api/v1/demo/integrity", {
       method: "POST",
       body: formData,
+      signal,
+      timeoutMs: 25000,
     }),
 };
