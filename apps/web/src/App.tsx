@@ -35,6 +35,7 @@ import {
   api,
 } from "./api";
 import { NetworkTopology } from "./NetworkTopology";
+import { VaultPanel } from "./VaultPanel";
 
 type StatusTone = "verified" | "review" | "failed" | "muted";
 
@@ -71,6 +72,7 @@ export function App() {
   const [loadingModel, setLoadingModel] = useState<boolean>(true);
   const [modelError, setModelError] = useState<string | null>(null);
   const [testbedStatus, setTestbedStatus] = useState<TestbedStatus | null>(null);
+  const [activeTab, setActiveTab] = useState<"lab" | "vault">("lab");
 
   const initAbortRef = useRef<AbortController | null>(null);
   const solveAbortRef = useRef<AbortController | null>(null);
@@ -297,6 +299,35 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6">
+        <div className="flex items-center gap-2 border-b border-[#263547] pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab("lab")}
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
+              activeTab === "lab"
+                ? "bg-[#54D9BB] text-[#0B111B]"
+                : "border border-[#263547] bg-[#141F2E] text-[#94A3B8]"
+            }`}
+          >
+            Public Benchmark &amp; Integrity Lab
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("vault")}
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
+              activeTab === "vault"
+                ? "bg-[#54D9BB] text-[#0B111B]"
+                : "border border-[#263547] bg-[#141F2E] text-[#94A3B8]"
+            }`}
+          >
+            Authenticated Recovery Vault (S2)
+          </button>
+        </div>
+
+        {activeTab === "vault" ? (
+          <VaultPanel />
+        ) : (
+          <>
         {apiError && (
           <div className="rounded-lg border border-[#FF7777]/40 bg-[#FF7777]/10 p-4 text-sm text-[#FF7777]">
             <strong>Backend unreachable ({API_BASE_URL}):</strong> {apiError}
@@ -720,6 +751,8 @@ export function App() {
               </div>
             </div>
           </section>
+        )}
+          </>
         )}
       </main>
     </div>

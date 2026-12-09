@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "@xyflow/react": "^13.0.3",
     "lucide-react": "^0.460.0",
     "react": "^19.0.0",

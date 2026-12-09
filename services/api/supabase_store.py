@@ -1,0 +1,322 @@
+"""Supabase PostgREST & Private Storage client using service role key with mandatory server-side org scoping."""
+
+from __future__ import annotations
+
+import uuid
+from functools import lru_cache
+from typing import Any
+
+import httpx
+
+from services.api.config import get_settings
+from services.api.crypto import canonical_json_bytes, sha256_hex
+
+
+class SupabaseStoreError(RuntimeError):
+    """Raised when a Supabase REST or Storage operation fails."""
+
+
+class SupabaseStore:
+    def __init__(self, supabase_url: str, service_role_key: str) -> None:
+        self.base_url = supabase_url.rstrip("/")
+        self.service_role_key = service_role_key
+        self._headers = {
+            "apikey": self.service_role_key,
+            "Authorization": f"Bearer {self.service_role_key}",
+            "Content-Type": "application/json",
+        }
+
+    def _rest_url(self, table: str) -> str:
+        return f"{self.base_url}/rest/v1/{table}"
+
+    def _storage_url(self, path: str) -> str:
+        return f"{self.base_url}/storage/v1/{path.lstrip('/')}"
+
+    def get_active_membership(self, user_id: str) -> dict[str, Any] | None:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("memberships"),
+                headers=self._headers,
+                params={"user_id": f"eq.{user_id}", "status": "eq.active", "select": "org_id,user_id,role,status"},
+            )
+            r.raise_for_status()
+            rows = r.json()
+            return rows[0] if rows else None
+
+    def list_assets(self, org_id: str) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("assets"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "order": "created_at.desc"},
+            )
+            r.raise_for_status()
+            return r.json()
+
+    def get_asset(self, org_id: str, asset_id: str) -> dict[str, Any] | None:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("assets"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "id": f"eq.{asset_id}"},
+            )
+            r.raise_for_status()
+            rows = r.json()
+            return rows[0] if rows else None
+
+    def create_asset(
+        self,
+        org_id: str,
+        label: str,
+        adapter_type: str = "openplc_v4",
+        runtime_version: str = "v4.4.0",
+    ) -> dict[str, Any]:
+        payload = {
+            "org_id": org_id,
+            "label": label,
+            "adapter_type": adapter_type,
+            "runtime_version": runtime_version,
+            "status": "registered",
+        }
+        with httpx.Client(timeout=10.0) as c:
+            r = c.post(
+                self._rest_url("assets"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json=payload,
+            )
+            if r.status_code >= 400:
+                raise SupabaseStoreError(f"Asset creation failed ({r.status_code}): {r.text[:200]}")
+            return r.json()[0]
+
+    def ensure_trusted_key(self, key_id: str, public_key_b64: str, purpose: str = "artifact_manifest") -> None:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("trusted_keys"),
+                headers=self._headers,
+                params={"key_id": f"eq.{key_id}"},
+            )
+            r.raise_for_status()
+            if not r.json():
+                ins = c.post(
+                    self._rest_url("trusted_keys"),
+                    headers=self._headers,
+                    json={"key_id": key_id, "public_key_b64": public_key_b64, "purpose": purpose},
+                )
+                ins.raise_for_status()
+
+    def upload_private_object(self, object_key: str, raw_bytes: bytes) -> None:
+        headers = {
+            "apikey": self.service_role_key,
+            "Authorization": f"Bearer {self.service_role_key}",
+            "Content-Type": "application/zip",
+            "x-upsert": "false",
+        }
+        with httpx.Client(timeout=20.0) as c:
+            r = c.post(
+                self._storage_url(f"object/recovery-artifacts/{object_key}"),
+                headers=headers,
+                content=raw_bytes,
+            )
+            if r.status_code >= 400:
+                raise SupabaseStoreError(f"Private storage upload failed ({r.status_code}): {r.text[:200]}")
+
+    def download_private_object(self, object_key: str) -> bytes:
+        headers = {
+            "apikey": self.service_role_key,
+            "Authorization": f"Bearer {self.service_role_key}",
+        }
+        with httpx.Client(timeout=20.0) as c:
+            r = c.get(self._storage_url(f"object/recovery-artifacts/{object_key}"), headers=headers)
+            if r.status_code >= 400:
+                raise SupabaseStoreError(f"Private storage download failed ({r.status_code}).")
+            return r.content
+
+    def insert_artifact_and_manifest(
+        self,
+        artifact_row: dict[str, Any],
+        manifest_row: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        with httpx.Client(timeout=10.0) as c:
+            ra = c.post(
+                self._rest_url("artifacts"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json=artifact_row,
+            )
+            if ra.status_code >= 400:
+                raise SupabaseStoreError(f"Artifact insert failed ({ra.status_code}): {ra.text[:200]}")
+            created_art = ra.json()[0]
+
+            rm = c.post(
+                self._rest_url("artifact_manifests"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json=manifest_row,
+            )
+            if rm.status_code >= 400:
+                raise SupabaseStoreError(f"Manifest insert failed ({rm.status_code}): {rm.text[:200]}")
+            created_man = rm.json()[0]
+            return created_art, created_man
+
+    def list_artifacts(self, org_id: str, asset_id: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, str] = {"org_id": f"eq.{org_id}", "order": "created_at.desc"}
+        if asset_id:
+            params["asset_id"] = f"eq.{asset_id}"
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(self._rest_url("artifacts"), headers=self._headers, params=params)
+            r.raise_for_status()
+            return r.json()
+
+    def get_artifact(self, org_id: str, artifact_id: str) -> dict[str, Any] | None:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("artifacts"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "id": f"eq.{artifact_id}"},
+            )
+            r.raise_for_status()
+            rows = r.json()
+            return rows[0] if rows else None
+
+    def get_manifest_for_artifact(self, org_id: str, artifact_id: str) -> dict[str, Any] | None:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("artifact_manifests"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "artifact_id": f"eq.{artifact_id}", "order": "created_at.desc"},
+            )
+            r.raise_for_status()
+            rows = r.json()
+            return rows[0] if rows else None
+
+    def record_approval_and_promote_baseline(
+        self,
+        org_id: str,
+        artifact_id: str,
+        asset_id: str,
+        manifest_id: str,
+        actor_id: str,
+        action: str,
+        rationale: str,
+        promote_baseline: bool,
+    ) -> dict[str, Any]:
+        new_state = "approved" if action == "approved" else "rejected"
+        with httpx.Client(timeout=10.0) as c:
+            # 1. Insert append-only approval record
+            r_app = c.post(
+                self._rest_url("approvals"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json={
+                    "org_id": org_id,
+                    "artifact_id": artifact_id,
+                    "actor_id": actor_id,
+                    "action": action,
+                    "rationale": rationale,
+                },
+            )
+            r_app.raise_for_status()
+            approval = r_app.json()[0]
+
+            # 2. Update artifact state
+            r_upd = c.patch(
+                self._rest_url("artifacts"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                params={"org_id": f"eq.{org_id}", "id": f"eq.{artifact_id}"},
+                json={"state": new_state},
+            )
+            r_upd.raise_for_status()
+
+            baseline = None
+            if action == "approved" and promote_baseline:
+                # Supersede any existing active baseline for this asset
+                c.patch(
+                    self._rest_url("baselines"),
+                    headers=self._headers,
+                    params={"org_id": f"eq.{org_id}", "asset_id": f"eq.{asset_id}", "status": "eq.active"},
+                    json={"status": "superseded"},
+                ).raise_for_status()
+
+                r_base = c.post(
+                    self._rest_url("baselines"),
+                    headers={**self._headers, "Prefer": "return=representation"},
+                    json={
+                        "org_id": org_id,
+                        "asset_id": asset_id,
+                        "artifact_id": artifact_id,
+                        "manifest_id": manifest_id,
+                        "status": "active",
+                        "approved_by": actor_id,
+                    },
+                )
+                r_base.raise_for_status()
+                baseline = r_base.json()[0]
+
+            return {"approval": approval, "artifact": r_upd.json()[0], "baseline": baseline}
+
+    def list_baselines(self, org_id: str, asset_id: str | None = None) -> list[dict[str, Any]]:
+        params: dict[str, str] = {"org_id": f"eq.{org_id}", "order": "approved_at.desc"}
+        if asset_id:
+            params["asset_id"] = f"eq.{asset_id}"
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(self._rest_url("baselines"), headers=self._headers, params=params)
+            r.raise_for_status()
+            return r.json()
+
+    def append_audit_event(
+        self,
+        org_id: str,
+        actor_id: str | None,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+        outcome: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        corr_id = str(uuid.uuid4())
+        clean_meta = metadata or {}
+        with httpx.Client(timeout=10.0) as c:
+            # Fetch latest event hash for org chain
+            r_prev = c.get(
+                self._rest_url("audit_events"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "order": "seq.desc", "limit": "1", "select": "event_hash"},
+            )
+            prev_hash = r_prev.json()[0]["event_hash"] if (r_prev.status_code == 200 and r_prev.json()) else None
+
+            event_payload = {
+                "org_id": org_id,
+                "actor_id": actor_id,
+                "action": action,
+                "resource_type": resource_type,
+                "resource_id": resource_id,
+                "outcome": outcome,
+                "correlation_id": corr_id,
+                "metadata_json": clean_meta,
+                "prev_hash": prev_hash,
+            }
+            event_hash = sha256_hex(canonical_json_bytes(event_payload))
+            event_payload["event_hash"] = event_hash
+
+            r_ins = c.post(
+                self._rest_url("audit_events"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json=event_payload,
+            )
+            r_ins.raise_for_status()
+            return r_ins.json()[0]
+
+    def list_audit_events(self, org_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("audit_events"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "order": "created_at.desc", "limit": str(limit)},
+            )
+            r.raise_for_status()
+            return r.json()
+
+
+@lru_cache(maxsize=1)
+def get_supabase_store() -> SupabaseStore:
+    s = get_settings()
+    if not s.supabase_url.strip() or not s.supabase_service_role_key.strip():
+        raise SupabaseStoreError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured.")
+    return SupabaseStore(s.supabase_url, s.supabase_service_role_key)

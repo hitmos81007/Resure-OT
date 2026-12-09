@@ -34,8 +34,11 @@ class Settings(BaseSettings):
     # Demo feature toggle
     demo_enabled: bool = True
 
-    # Optional external services (configured status only; S1/S2 integrations not yet active)
+    # Supabase Auth, PostgREST & Private Storage
     supabase_url: str = ""
+    supabase_service_role_key: str = ""
+    supabase_jwt_issuer: str = ""
+    supabase_jwt_audience: str = "authenticated"
     openplc_operational_url: str = ""
     openplc_sandbox_url: str = ""
 

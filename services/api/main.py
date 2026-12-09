@@ -36,6 +36,7 @@ from services.api.model_engine import (
     solve_benchmark_model,
     start_background_model_init,
 )
+from services.api.vault_routes import router as vault_router
 
 settings = get_settings()
 signing_service = SigningService(
@@ -121,6 +122,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
+app.include_router(vault_router)
 
 
 @app.middleware("http")
@@ -308,12 +310,19 @@ def health_ready() -> dict[str, Any]:
         "provenance": signing_service.provenance,
     }
 
-    # Never report unimplemented S1/S2 integrations as ready merely from env configuration
-    checks["supabase"] = {
-        "status": "not_implemented_s2",
-        "configured": bool(settings.supabase_url.strip()),
-        "reason": "Supabase Auth & Vault integration is scheduled for Sprint S2.",
-    }
+    # Supabase Auth & Vault readiness (S2)
+    if settings.supabase_url.strip() and settings.supabase_service_role_key.strip():
+        checks["supabase"] = {
+            "status": "ready",
+            "configured": True,
+            "note": "Supabase JWKS Auth, PostgREST, and Private Storage configured.",
+        }
+    else:
+        checks["supabase"] = {
+            "status": "not_configured",
+            "configured": False,
+            "reason": "SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not configured.",
+        }
     checks["openplc_sandbox"] = {
         "status": "not_implemented_s1",
         "configured": bool(settings.openplc_sandbox_url.strip()),
@@ -362,8 +371,10 @@ def capabilities() -> dict[str, Any]:
                 "local_verification": "OpenPLC Runtime v4.4.0 verified locally via Docker (REST /api/version, /api/capabilities, JWT auth, /api/ping, /api/status). Editor v4 GUI export pending user setup.",
             },
             "supabase_auth_vault": {
-                "available": False,
-                "status": "planned_s2",
+                "available": bool(settings.supabase_url.strip() and settings.supabase_service_role_key.strip()),
+                "status": "ready"
+                if (settings.supabase_url.strip() and settings.supabase_service_role_key.strip())
+                else "not_configured",
             },
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
