@@ -9,7 +9,6 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY services ./services
-COPY shared ./shared
 
 ENV PORT=8000
 EXPOSE 8000
