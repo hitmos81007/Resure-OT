@@ -216,6 +216,28 @@ async function fetchJson<T>(
   throw new Error("Unreachable");
 }
 
+export interface TestbedStatus {
+  sprint: string;
+  plc_program: {
+    name: string;
+    language: string;
+    target_board: string;
+    compiler: string;
+    st_source_exists: boolean;
+    st_sha256: string | null;
+    io_contract: {
+      inputs: Array<{ address: string; name: string; type: string; unit: string }>;
+      outputs: Array<{ address: string; name: string; type: string; unit: string }>;
+    };
+  };
+  runtime_isolation: {
+    operational_network: string;
+    sandbox_network: string;
+    public_exposure: boolean;
+  };
+  hosted_execution_available: boolean;
+}
+
 export const api = {
   getReadiness: (signal?: AbortSignal) =>
     fetchJson<ReadinessResponse>("/health/ready", { signal, timeoutMs: 15000 }),
@@ -244,4 +266,6 @@ export const api = {
       signal,
       timeoutMs: 25000,
     }),
+  getTestbedStatus: (signal?: AbortSignal) =>
+    fetchJson<TestbedStatus>("/api/v1/testbed/status", { signal, timeoutMs: 15000 }),
 };

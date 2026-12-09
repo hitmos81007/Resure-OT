@@ -31,8 +31,10 @@ import {
   ModelInfo,
   ReadinessResponse,
   SolveResult,
+  TestbedStatus,
   api,
 } from "./api";
+import { NetworkTopology } from "./NetworkTopology";
 
 type StatusTone = "verified" | "review" | "failed" | "muted";
 
@@ -68,6 +70,7 @@ export function App() {
   const [loadingInit, setLoadingInit] = useState<boolean>(true);
   const [loadingModel, setLoadingModel] = useState<boolean>(true);
   const [modelError, setModelError] = useState<string | null>(null);
+  const [testbedStatus, setTestbedStatus] = useState<TestbedStatus | null>(null);
 
   const initAbortRef = useRef<AbortController | null>(null);
   const solveAbortRef = useRef<AbortController | null>(null);
@@ -108,6 +111,11 @@ export function App() {
       ]);
       setReadiness(readyRes);
       setCapabilities(capRes);
+
+      api
+        .getTestbedStatus(controller.signal)
+        .then((tb) => setTestbedStatus(tb))
+        .catch(() => setTestbedStatus(null));
 
       if (capRes.demo_enabled) {
         api
@@ -504,6 +512,13 @@ export function App() {
                 <div className="rounded border border-[#263547] bg-[#0B111B] p-2.5 font-mono text-[11px] text-[#94A3B8]">
                   result_hash: {solveResult.result_hash}
                 </div>
+
+                <div>
+                  <div className="mb-1.5 text-xs font-medium text-[#94A3B8]">
+                    Benchmark Topology (React Flow from actual pandapower buses &amp; lines)
+                  </div>
+                  <NetworkTopology buses={solveResult.buses} lines={solveResult.lines} />
+                </div>
               </div>
             )}
           </section>
@@ -658,6 +673,54 @@ export function App() {
             )}
           </section>
         </div>
+
+        {/* Sprint S1 Industrial Testbed Metadata & I/O Contract */}
+        {testbedStatus && (
+          <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold">3. Industrial Testbed &amp; OpenPLC v4 I/O Contract</h2>
+                <p className="text-xs text-[#94A3B8]">
+                  Genuine IEC 61131-3 ST program (<code className="text-[#E2E8F0]">{testbedStatus.plc_program.name}</code>)
+                  compiled with {testbedStatus.plc_program.compiler}.
+                </p>
+              </div>
+              <StatusPill
+                tone={testbedStatus.hosted_execution_available ? "verified" : "review"}
+                label={testbedStatus.hosted_execution_available ? "Hosted Runtime Active" : "Local Isolated Lab Only"}
+              />
+            </div>
+
+            <div className="mt-4 grid gap-4 md:grid-cols-3 text-xs">
+              <div className="rounded border border-[#263547] bg-[#0B111B] p-3 space-y-1">
+                <div className="font-medium text-[#E2E8F0]">Program Artifact</div>
+                <div className="text-[#94A3B8]">Target: {testbedStatus.plc_program.target_board}</div>
+                <div className="text-[#94A3B8]">Language: {testbedStatus.plc_program.language}</div>
+                <div className="font-mono text-[11px] text-[#94A3B8] break-all">
+                  ST SHA-256: {testbedStatus.plc_program.st_sha256 ?? "unavailable"}
+                </div>
+              </div>
+
+              <div className="rounded border border-[#263547] bg-[#0B111B] p-3 space-y-1">
+                <div className="font-medium text-[#E2E8F0]">Modbus Inputs (%IW)</div>
+                {testbedStatus.plc_program.io_contract.inputs.map((inp) => (
+                  <div key={inp.address} className="font-mono text-[11px] text-[#94A3B8]">
+                    {inp.address} {inp.name} ({inp.type}, {inp.unit})
+                  </div>
+                ))}
+              </div>
+
+              <div className="rounded border border-[#263547] bg-[#0B111B] p-3 space-y-1">
+                <div className="font-medium text-[#E2E8F0]">Supervisory Outputs (%QX / %QW)</div>
+                {testbedStatus.plc_program.io_contract.outputs.map((out) => (
+                  <div key={out.address} className="font-mono text-[11px] text-[#94A3B8]">
+                    {out.address} {out.name} ({out.type})
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
       </main>
     </div>
   );

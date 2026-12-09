@@ -290,3 +290,48 @@ async def test_readiness_initializing_and_failed_states() -> None:
             assert r_fail.status_code == 200
             assert r_fail.json()["api_status"] == "degraded"
             assert r_fail.json()["checks"]["simbench_pandapower"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_verify_report_valid_and_tampered() -> None:
+    report = {"run_id": "run-001", "decision": "PASS_DEFINED_CHECKS", "model_id": "1-LV-rural1--0-sw"}
+    sig = signing_service.sign_canonical_manifest(report, context="resure-ot:report:v1")
+    async with _client() as client:
+        r_ok = await client.post(
+            "/api/v1/verify/report",
+            json={"report_payload": report, "signature_b64": sig, "key_id": signing_service.key_id},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["decision"] == "PASS_DEFINED_CHECKS"
+
+        tampered = dict(report, decision="REJECT")
+        r_bad = await client.post(
+            "/api/v1/verify/report",
+            json={"report_payload": tampered, "signature_b64": sig, "key_id": signing_service.key_id},
+        )
+        assert r_bad.status_code == 200
+        assert r_bad.json()["decision"] == "REJECT"
+
+
+def test_fingerprint_changes_when_switch_mutated() -> None:
+    from copy import deepcopy
+    from services.api.model_engine import _compute_network_fingerprint, _load_base_simbench_net
+
+    net1 = deepcopy(_load_base_simbench_net("1-LV-rural1--0-sw"))
+    fp1 = _compute_network_fingerprint(net1, "1-LV-rural1--0-sw")
+    net2 = deepcopy(net1)
+    net2.switch.at[0, "closed"] = not bool(net2.switch.at[0, "closed"])
+    fp2 = _compute_network_fingerprint(net2, "1-LV-rural1--0-sw")
+    assert fp1 != fp2
+
+
+@pytest.mark.asyncio
+async def test_testbed_status_endpoint() -> None:
+    async with _client() as client:
+        resp = await client.get("/api/v1/testbed/status")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["plc_program"]["name"] == "feeder_load_mgmt"
+        assert body["plc_program"]["st_source_exists"] is True
+        assert len(body["plc_program"]["st_sha256"]) == 64
+        assert body["hosted_execution_available"] is False

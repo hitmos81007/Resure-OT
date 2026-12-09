@@ -29,6 +29,7 @@ test-results/
 # Runtime / Dataset / Logs
 lab/runtime_data/
 lab/logs/
+lab/plc_projects/**/build/
 *.log
 dataset_cache/
 .DS_Store

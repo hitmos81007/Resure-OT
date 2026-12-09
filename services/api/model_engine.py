@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import threading
 import time
 from copy import deepcopy
@@ -36,6 +37,12 @@ SCENARIO_DEFINITIONS = {
         "label": "Peak Demand Benchmark Profile Step",
         "description": "Applies the network-weighted maximum aggregate active load step from SimBench 1-LV-rural1--0-sw.",
         "profile_step": "weighted_max_load",
+    },
+    "reduced_generation": {
+        "id": "reduced_generation",
+        "label": "Reduced Generation Benchmark Step",
+        "description": "Applies normal load profile with reduced renewable generation (20% sgen).",
+        "profile_step": 48,
     },
 }
 
@@ -71,11 +78,20 @@ def _compute_network_fingerprint(net: Any, model_id: str) -> str:
         }
     )
     h.update(header)
-    for table_name in ("bus", "line", "load", "sgen", "trafo", "ext_grid"):
+    for table_name in ("bus", "line", "load", "sgen", "trafo", "ext_grid", "switch"):
         df = getattr(net, table_name, None)
         if df is not None and len(df) > 0:
             h.update(table_name.encode("ascii"))
             h.update(df.sort_index().to_json(orient="split").encode("utf-8"))
+    h.update(
+        canonical_json_bytes(
+            {
+                "solver_algorithm": "nr",
+                "calculate_voltage_angles": True,
+                "trafo_model": "t",
+            }
+        )
+    )
     if hasattr(net, "profiles"):
         for prof_key in sorted(net.profiles.keys()):
             prof_df = net.profiles[prof_key]
@@ -198,9 +214,18 @@ def compute_weighted_peak_step(net: Any) -> int:
     return int(weighted_total.idxmax())
 
 
-def _apply_profile_step(net: Any, step_spec: int | str | None) -> tuple[int | None, int, int]:
+def _apply_profile_step(net: Any, step_spec: int | str | None) -> dict[str, Any]:
     if step_spec is None:
-        return None, 0, 0
+        return {
+            "step_idx": None,
+            "applied_loads": 0,
+            "applied_qloads": 0,
+            "applied_sgens": 0,
+            "missing_load_profiles": [],
+            "missing_qload_profiles": [],
+            "missing_sgen_profiles": [],
+            "profile_coverage_complete": True,
+        }
     if not hasattr(net, "profiles") or "load" not in net.profiles:
         raise ValueError("SimBench network does not contain 'load' profiles.")
 
@@ -214,6 +239,10 @@ def _apply_profile_step(net: Any, step_spec: int | str | None) -> tuple[int | No
 
     row = load_df.iloc[step_idx]
     applied_loads = 0
+    applied_qloads = 0
+    missing_load_profiles: list[str] = []
+    missing_qload_profiles: list[str] = []
+
     for idx, load_row in net.load.iterrows():
         prof_name = str(load_row.get("profile", ""))
         p_col = f"{prof_name}_pload"
@@ -221,24 +250,44 @@ def _apply_profile_step(net: Any, step_spec: int | str | None) -> tuple[int | No
         if p_col in load_df.columns:
             net.load.at[idx, "p_mw"] = float(load_row["p_mw"]) * float(row[p_col])
             applied_loads += 1
+        else:
+            missing_load_profiles.append(f"load[{idx}]:{p_col}")
         if q_col in load_df.columns:
             net.load.at[idx, "q_mvar"] = float(load_row["q_mvar"]) * float(row[q_col])
+            applied_qloads += 1
+        else:
+            missing_qload_profiles.append(f"load[{idx}]:{q_col}")
 
     if len(net.load) > 0 and applied_loads == 0:
         raise ValueError("Expected load profiles were not applied to any network loads.")
 
     applied_sgens = 0
-    if "renewables" in net.profiles and len(net.sgen) > 0:
-        ren_df = net.profiles["renewables"]
-        if step_idx < len(ren_df):
+    missing_sgen_profiles: list[str] = []
+    if len(net.sgen) > 0:
+        if "renewables" in net.profiles and step_idx < len(net.profiles["renewables"]):
+            ren_df = net.profiles["renewables"]
             ren_row = ren_df.iloc[step_idx]
             for idx, sgen_row in net.sgen.iterrows():
                 prof_name = str(sgen_row.get("profile", ""))
                 if prof_name in ren_df.columns:
                     net.sgen.at[idx, "p_mw"] = float(sgen_row["p_mw"]) * float(ren_row[prof_name])
                     applied_sgens += 1
+                else:
+                    missing_sgen_profiles.append(f"sgen[{idx}]:{prof_name}")
+        else:
+            missing_sgen_profiles = [f"sgen[{idx}]:renewables_missing" for idx in net.sgen.index]
 
-    return step_idx, applied_loads, applied_sgens
+    coverage_complete = not (missing_load_profiles or missing_qload_profiles or missing_sgen_profiles)
+    return {
+        "step_idx": step_idx,
+        "applied_loads": applied_loads,
+        "applied_qloads": applied_qloads,
+        "applied_sgens": applied_sgens,
+        "missing_load_profiles": missing_load_profiles,
+        "missing_qload_profiles": missing_qload_profiles,
+        "missing_sgen_profiles": missing_sgen_profiles,
+        "profile_coverage_complete": coverage_complete,
+    }
 
 
 def solve_benchmark_model(
@@ -258,7 +307,10 @@ def solve_benchmark_model(
 
     net = deepcopy(_load_base_simbench_net(model_id))
     step_spec = SCENARIO_DEFINITIONS[scenario]["profile_step"]
-    applied_step, applied_loads, applied_sgens = _apply_profile_step(net, step_spec)
+    prof_cov = _apply_profile_step(net, step_spec)
+    applied_step = prof_cov["step_idx"]
+    applied_loads = prof_cov["applied_loads"]
+    applied_sgens = prof_cov["applied_sgens"]
 
     if len(net.load) > 0:
         net.load["p_mw"] = net.load["p_mw"] * (load_scale_pct / 100.0)
@@ -266,33 +318,40 @@ def solve_benchmark_model(
     if len(net.sgen) > 0:
         net.sgen["p_mw"] = net.sgen["p_mw"] * (sgen_scale_pct / 100.0)
 
-    try:
-        pp.runpp(net)
-        converged = bool(net.converged)
-    except Exception as exc:
+    def _inconclusive(reason: str) -> dict[str, Any]:
         return {
             "model_id": model_id,
             "scenario": scenario,
             "applied_profile_step": applied_step,
             "applied_load_profiles_count": applied_loads,
             "applied_sgen_profiles_count": applied_sgens,
+            "profile_coverage": prof_cov,
             "load_scale_pct": load_scale_pct,
             "sgen_scale_pct": sgen_scale_pct,
             "simbench_version": sb.__version__,
             "pandapower_version": pp.__version__,
             "converged": False,
             "decision": "INCONCLUSIVE",
-            "error": f"Power flow solver did not converge: {exc}",
+            "error": reason,
             "summary": None,
             "buses": [],
             "lines": [],
             "limitations": [
-                "Steady-state AC power flow failed to converge; marked INCONCLUSIVE per ReSure-OT decision semantics."
+                "Steady-state AC power flow failed to converge or produced non-finite values; marked INCONCLUSIVE per ReSure-OT decision semantics."
             ],
             "result_hash": sha256_hex(
-                canonical_json_bytes({"model_id": model_id, "scenario": scenario, "converged": False})
+                canonical_json_bytes({"model_id": model_id, "scenario": scenario, "converged": False, "reason": reason})
             ),
         }
+
+    try:
+        pp.runpp(net)
+        converged = bool(net.converged)
+    except Exception as exc:
+        return _inconclusive(f"Power flow solver did not converge: {exc}")
+
+    if not converged:
+        return _inconclusive("Power flow solver reported converged=False.")
 
     buses_res = [
         {
@@ -327,18 +386,30 @@ def solve_benchmark_model(
         "ext_grid_q_mvar": round(float(net.res_ext_grid["q_mvar"].sum()), 6),
     }
 
+    # Explicit non-finite guard on electrical outputs
+    numeric_values = (
+        list(summary.values())
+        + [b["vm_pu"] for b in buses_res]
+        + [b["va_degree"] for b in buses_res]
+        + [l["loading_percent"] for l in lines_res]
+        + [l["p_from_mw"] for l in lines_res]
+    )
+    if not all(math.isfinite(float(v)) for v in numeric_values):
+        return _inconclusive("Power flow produced non-finite (NaN/Inf) electrical values.")
+
     result_payload: dict[str, Any] = {
         "model_id": model_id,
         "scenario": scenario,
         "applied_profile_step": applied_step,
         "applied_load_profiles_count": applied_loads,
         "applied_sgen_profiles_count": applied_sgens,
+        "profile_coverage": prof_cov,
         "load_scale_pct": load_scale_pct,
         "sgen_scale_pct": sgen_scale_pct,
         "simbench_version": sb.__version__,
         "pandapower_version": pp.__version__,
         "converged": converged,
-        "decision": "SOLVED" if converged else "INCONCLUSIVE",
+        "decision": "SOLVED",
         "summary": summary,
         "buses": buses_res,
         "lines": lines_res,

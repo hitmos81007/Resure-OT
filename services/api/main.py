@@ -125,6 +125,9 @@ app.add_middleware(
 
 @app.middleware("http")
 async def enforce_request_size_bounds(request: Request, call_next: Any) -> Response:
+    is_upload = request.url.path.endswith("/demo/integrity")
+    limit = settings.max_upload_bytes + (512 * 1024) if is_upload else settings.max_json_body_bytes
+
     content_length = request.headers.get("content-length")
     if content_length is not None:
         try:
@@ -138,8 +141,6 @@ async def enforce_request_size_bounds(request: Request, call_next: Any) -> Respo
                     "correlation_id": str(uuid.uuid4()),
                 },
             )
-        is_upload = request.url.path.endswith("/demo/integrity")
-        limit = settings.max_upload_bytes + (512 * 1024) if is_upload else settings.max_json_body_bytes
         if length_val > limit:
             return JSONResponse(
                 status_code=413,
@@ -149,6 +150,28 @@ async def enforce_request_size_bounds(request: Request, call_next: Any) -> Respo
                     "correlation_id": str(uuid.uuid4()),
                 },
             )
+    elif request.method in ("POST", "PUT", "PATCH"):
+        # Enforce actual body limit even when Content-Length is omitted (e.g. chunked transfer)
+        received = 0
+        chunks: list[bytes] = []
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > limit:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "code": "PAYLOAD_TOO_LARGE",
+                        "message": f"Streamed request body exceeds limit ({limit} bytes).",
+                        "correlation_id": str(uuid.uuid4()),
+                    },
+                )
+            chunks.append(chunk)
+        body_bytes = b"".join(chunks)
+
+        async def _receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+
+        request._receive = _receive  # type: ignore[attr-defined]
     return await call_next(request)
 
 
@@ -387,15 +410,23 @@ async def solve_model(model_id: str, req: ModelSolveRequest) -> dict[str, Any]:
             detail="Power flow solver busy (concurrency limit reached). Please retry.",
         ) from exc
 
-    try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(
-                solve_benchmark_model,
+    loop = asyncio.get_running_loop()
+
+    def _run_and_release() -> dict[str, Any]:
+        try:
+            return solve_benchmark_model(
                 model_id=model_id,
                 scenario=req.scenario,
                 load_scale_pct=req.load_scale_pct,
                 sgen_scale_pct=req.sgen_scale_pct,
-            ),
+            )
+        finally:
+            # Release semaphore ONLY after the underlying worker thread actually completes
+            loop.call_soon_threadsafe(_solve_semaphore.release)
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_run_and_release),
             timeout=settings.solve_timeout_seconds,
         )
     except TimeoutError as exc:
@@ -405,8 +436,6 @@ async def solve_model(model_id: str, req: ModelSolveRequest) -> dict[str, Any]:
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    finally:
-        _solve_semaphore.release()
 
 
 @app.get("/api/v1/demo/catalog", dependencies=[Depends(require_demo_enabled)])
@@ -547,4 +576,43 @@ def verify_report(req: ReportVerifyRequest) -> dict[str, Any]:
         "signature_valid": valid,
         "message": message,
         "key_id": req.key_id,
+    }
+
+
+@app.get("/api/v1/testbed/status")
+def testbed_status() -> dict[str, Any]:
+    from pathlib import Path
+
+    st_path = Path("lab/plc_projects/feeder_load_mgmt/feeder_load_mgmt/pous/programs/main.st")
+    st_sha256 = sha256_hex(st_path.read_bytes()) if st_path.exists() else None
+    return {
+        "sprint": "S1",
+        "plc_program": {
+            "name": "feeder_load_mgmt",
+            "language": "IEC 61131-3 Structured Text",
+            "target_board": "OpenPLC Runtime v4",
+            "compiler": "openplc-cli / STruC++ 0.7.0",
+            "st_source_exists": st_path.exists(),
+            "st_sha256": st_sha256,
+            "io_contract": {
+                "inputs": [
+                    {"address": "%IW0", "name": "FeederMinVoltageMilliPU", "type": "INT", "unit": "mPU"},
+                    {"address": "%IW1", "name": "MaxLineLoadingPctX10", "type": "INT", "unit": "0.1%"},
+                    {"address": "%IW2", "name": "ExternalGridPowerKW", "type": "INT", "unit": "kW"},
+                ],
+                "outputs": [
+                    {"address": "%QX0.0", "name": "LoadShedStage1Cmd", "type": "BOOL"},
+                    {"address": "%QX0.1", "name": "LoadShedStage2Cmd", "type": "BOOL"},
+                    {"address": "%QX0.2", "name": "PvCurtailCmd", "type": "BOOL"},
+                    {"address": "%QW0", "name": "SupervisoryActionCode", "type": "INT"},
+                    {"address": "%QW1", "name": "HeartbeatCounter", "type": "INT"},
+                ],
+            },
+        },
+        "runtime_isolation": {
+            "operational_network": "resure-op-net (internal: true, 127.0.0.1:8443/502)",
+            "sandbox_network": "resure-sandbox-net (internal: true, 127.0.0.1:8444/503)",
+            "public_exposure": False,
+        },
+        "hosted_execution_available": False,
     }
