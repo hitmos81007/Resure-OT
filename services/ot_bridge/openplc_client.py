@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -28,11 +29,24 @@ class OpenPLCRuntimeClient:
         self,
         base_url: str,
         ca_path: str = "",
-        verify_ssl: bool = False,
+        verify_ssl: bool = True,
         timeout_seconds: float = 10.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.verify: bool | str = ca_path if ca_path.strip() else verify_ssl
+        parsed = urlparse(self.base_url)
+        is_localhost = parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+        if ca_path.strip():
+            self.verify: bool | str = ca_path.strip()
+        elif not verify_ssl:
+            if not is_localhost:
+                raise OpenPLCBridgeError(
+                    "Insecure TLS verification (verify_ssl=False) is restricted to localhost development only."
+                )
+            self.verify = False
+        else:
+            self.verify = True
+
         self.timeout_seconds = timeout_seconds
         self._token: str | None = None
 

@@ -1,13 +1,15 @@
 PROGRAM main
   VAR
-    FeederMinVoltageMilliPU AT %IW0 : INT := 1000;
-    MaxLineLoadingPctX10 AT %IW1 : INT := 0;
-    ExternalGridPowerKW AT %IW2 : INT := 0;
+    FeederMinVoltageMilliPU AT %MW0 : INT := 1000;
+    MaxLineLoadingPctX10 AT %MW1 : INT := 0;
+    ExternalGridPowerKW AT %MW2 : INT := 0;
+    InputSeq AT %MW3 : INT := 0;
     LoadShedStage1Cmd AT %QX0.0 : BOOL := FALSE;
     LoadShedStage2Cmd AT %QX0.1 : BOOL := FALSE;
     PvCurtailCmd AT %QX0.2 : BOOL := FALSE;
     SupervisoryActionCode AT %QW0 : INT := 0;
     HeartbeatCounter AT %QW1 : INT := 0;
+    AckSeq AT %QW2 : INT := 0;
   END_VAR
 
   (* Increment scan cycle heartbeat for liveness observation *)
@@ -15,6 +17,9 @@ PROGRAM main
   IF HeartbeatCounter > 30000 THEN
     HeartbeatCounter := 1;
   END_IF;
+
+  (* Echo input sequence number so co-simulator can confirm fresh scan acknowledgement *)
+  AckSeq := InputSeq;
 
   (* Reset outputs deterministically before policy evaluation *)
   LoadShedStage1Cmd := FALSE;

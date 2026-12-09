@@ -9,6 +9,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY services ./services
+COPY lab/plc_projects/feeder_load_mgmt/feeder_load_mgmt/pous/programs/main.st ./lab/plc_projects/feeder_load_mgmt/feeder_load_mgmt/pous/programs/main.st
 
 ENV PORT=8000
 EXPOSE 8000

@@ -42,10 +42,8 @@ services:
 networks:
   resure-op-net:
     driver: bridge
-    internal: true
   resure-sandbox-net:
     driver: bridge
-    internal: true
 
 volumes:
   openplc-operational-data:

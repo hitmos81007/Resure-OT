@@ -12,6 +12,8 @@ from services.ot_bridge.modbus_client import (
     ModbusBridgeError,
     OpenPLCModbusClient,
     SupervisoryOutputs,
+    from_uint16,
+    to_uint16,
 )
 from services.ot_bridge.openplc_client import OpenPLCBridgeError, OpenPLCRuntimeClient
 
@@ -20,6 +22,11 @@ def test_openplc_client_requires_login_before_control() -> None:
     client = OpenPLCRuntimeClient("https://127.0.0.1:8444", verify_ssl=False)
     with pytest.raises(OpenPLCBridgeError):
         client.ping()
+
+
+def test_openplc_client_rejects_insecure_tls_for_non_localhost() -> None:
+    with pytest.raises(OpenPLCBridgeError, match="localhost"):
+        OpenPLCRuntimeClient("https://plc.example.com:8443", verify_ssl=False)
 
 
 def test_openplc_client_upload_and_compile_success() -> None:
@@ -43,17 +50,32 @@ def test_openplc_client_upload_and_compile_success() -> None:
         assert res.exit_code == 0
 
 
+def test_signed_int16_encoding_and_measurement_bounds() -> None:
+    assert to_uint16(-78) == 65458
+    assert from_uint16(65458) == -78
+    assert to_uint16(32767) == 32767
+    assert from_uint16(32767) == 32767
+    assert to_uint16(-32768) == 32768
+    assert from_uint16(32768) == -32768
+
+    with pytest.raises(ModbusBridgeError):
+        to_uint16(40000)
+
+    with pytest.raises(ModbusBridgeError):
+        FeederMeasurements(-10, 500, 0).validate()
+
+
 def test_modbus_client_write_and_read_roundtrip_double() -> None:
-    mb = OpenPLCModbusClient(host="127.0.0.1", port=503)
+    mb = OpenPLCModbusClient(host="127.0.0.1", port=503, mw_register_base=3)
     fake_tcp = MagicMock()
     fake_tcp.connect.return_value = True
     fake_tcp.write_registers.return_value = MagicMock(isError=lambda: False)
     fake_tcp.read_coils.return_value = MagicMock(isError=lambda: False, bits=[True, False, False])
-    fake_tcp.read_holding_registers.return_value = MagicMock(isError=lambda: False, registers=[1, 42])
+    fake_tcp.read_holding_registers.return_value = MagicMock(isError=lambda: False, registers=[1, 42, 1])
     mb._client = fake_tcp
 
     mb.connect()
-    mb.write_measurements(FeederMeasurements(940, 850, -78))
+    mb.write_measurements(FeederMeasurements(940, 850, -78, input_seq=1))
     out = mb.read_outputs()
     mb.close()
 
@@ -62,13 +84,16 @@ def test_modbus_client_write_and_read_roundtrip_double() -> None:
     assert out.pv_curtail is False
     assert out.supervisory_action_code == 1
     assert out.heartbeat_counter == 42
+    assert out.ack_seq == 1
 
 
-def test_closed_loop_cosim_applies_supervisory_load_shed_and_records_evidence() -> None:
+def test_closed_loop_cosim_idempotent_repeated_actuator_and_status() -> None:
     fake_mb = MagicMock(spec=OpenPLCModbusClient)
+    # Initial read + 2 consecutive steps where LoadShedStage1Cmd stays True
     fake_mb.read_outputs.side_effect = [
-        SupervisoryOutputs(True, False, False, 1, 10),
-        SupervisoryOutputs(False, False, False, 0, 11),
+        SupervisoryOutputs(False, False, False, 0, 10, 0),
+        SupervisoryOutputs(True, False, False, 1, 11, 1),
+        SupervisoryOutputs(True, False, False, 1, 12, 2),
     ]
 
     res = run_closed_loop_cosim(
@@ -77,23 +102,41 @@ def test_closed_loop_cosim_applies_supervisory_load_shed_and_records_evidence() 
         steps=2,
         load_scale_pct=120.0,
         sgen_scale_pct=50.0,
-        scan_wait_seconds=0.0,
+        sync_timeout_seconds=1.0,
+        poll_interval_seconds=0.0,
     )
-    assert res["decision"] == "PASS_DEFINED_CHECKS"
+    assert res["cosim_status"] == "COMPLETED"
+    assert res["operational_safety_certified"] is False
     assert len(res["trace"]) == 2
     step1 = res["trace"][0]
     step2 = res["trace"][1]
-    assert step1["plc_outputs"]["LoadShedStage1Cmd"] is True
-    # After 25% load shed in step 1, total load in step 1 after < step 2 or reflects 0.75 scaling
-    assert step1["after"]["total_load_p_mw"] > 0
+    assert step1["applied_factors"]["load_factor"] == 0.75
+    assert step2["applied_factors"]["load_factor"] == 0.75
+    # Repeated Stage 1 shed must NOT shrink load cumulatively (0.75^2)
     assert step2["after"]["total_load_p_mw"] == step1["after"]["total_load_p_mw"]
-    assert len(res["trace_hash"]) == 64
+    assert len(res["deterministic_numerical_hash"]) == 64
+
+
+def test_closed_loop_cosim_times_out_when_ack_stale() -> None:
+    fake_mb = MagicMock(spec=OpenPLCModbusClient)
+    # Heartbeat never advances and ack_seq stays 0
+    fake_mb.read_outputs.return_value = SupervisoryOutputs(False, False, False, 0, 10, 0)
+
+    res = run_closed_loop_cosim(
+        modbus_client=fake_mb,
+        scenario="baseline",
+        steps=1,
+        sync_timeout_seconds=0.1,
+        poll_interval_seconds=0.01,
+    )
+    assert res["cosim_status"] == "INCONCLUSIVE"
+    assert "timed out" in res["error"]
 
 
 def test_closed_loop_cosim_returns_inconclusive_on_modbus_failure() -> None:
     fake_mb = MagicMock(spec=OpenPLCModbusClient)
     fake_mb.connect.side_effect = ModbusBridgeError("Connection refused")
 
-    res = run_closed_loop_cosim(modbus_client=fake_mb, scenario="baseline", steps=2, scan_wait_seconds=0.0)
-    assert res["decision"] == "INCONCLUSIVE"
+    res = run_closed_loop_cosim(modbus_client=fake_mb, scenario="baseline", steps=2)
+    assert res["cosim_status"] == "INCONCLUSIVE"
     assert "Connection refused" in res["error"]
