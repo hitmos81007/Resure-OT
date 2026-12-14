@@ -123,6 +123,15 @@ export function VaultPanel() {
   const [baseCompareId, setBaseCompareId] = useState("");
   const [candCompareId, setCandCompareId] = useState("");
   const [compareResult, setCompareResult] = useState<CompareResponse | null>(null);
+  const [assuranceResult, setAssuranceResult] = useState<{
+    run_id: string;
+    decision: string;
+    stages: Array<{ stage: string; status: string }>;
+    findings: Array<{ check_id: string; severity: string; message: string }>;
+    report_hash: string;
+    signature_b64: string;
+  } | null>(null);
+  const [runningAssurance, setRunningAssurance] = useState(false);
 
   useEffect(() => {
     if (!supabase) return;
@@ -274,6 +283,38 @@ export function VaultPanel() {
       setCompareResult(res);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Comparison failed.");
+    }
+  }
+
+  async function handleRunAssurance(artifactId: string) {
+    if (!session?.access_token || !selectedAssetId) return;
+    setActionError(null);
+    setAssuranceResult(null);
+    setRunningAssurance(true);
+    try {
+      const activeBase = baselines.find((b) => b.status === "active");
+      const res = await authedFetch<{
+        run_id: string;
+        decision: string;
+        stages: Array<{ stage: string; status: string }>;
+        findings: Array<{ check_id: string; severity: string; message: string }>;
+        report_hash: string;
+        signature_b64: string;
+      }>("/api/v1/runs", session.access_token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          asset_id: selectedAssetId,
+          artifact_id: artifactId,
+          baseline_artifact_id: activeBase?.artifact_id ?? null,
+          scenarios: ["normal_profile", "peak_profile"],
+        }),
+      });
+      setAssuranceResult(res);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Assurance run failed.");
+    } finally {
+      setRunningAssurance(false);
     }
   }
 
@@ -512,6 +553,14 @@ export function VaultPanel() {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
+                          disabled={runningAssurance}
+                          onClick={() => void handleRunAssurance(art.id)}
+                          className="rounded border border-[#54D9BB]/40 bg-[#54D9BB]/10 px-2.5 py-1 text-xs text-[#54D9BB] disabled:opacity-50"
+                        >
+                          Run Assurance (S3)
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void handleDownload(art.id, art.version_label)}
                           className="inline-flex items-center gap-1 rounded border border-[#263547] bg-[#141F2E] px-2.5 py-1 text-xs text-[#54D9BB]"
                         >
@@ -630,6 +679,40 @@ export function VaultPanel() {
               )}
             </section>
           </div>
+
+          {/* Sprint S3 Recovery Assurance Result */}
+          {assuranceResult && (
+            <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">6. Recovery Assurance Run (S3)</h3>
+                <span className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1 font-mono text-xs text-[#54D9BB]">
+                  {assuranceResult.decision}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {assuranceResult.stages.map((st) => (
+                  <span
+                    key={st.stage}
+                    className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1 font-mono text-[11px] text-[#E2E8F0]"
+                  >
+                    {st.stage}: {st.status}
+                  </span>
+                ))}
+              </div>
+              <div className="rounded border border-[#263547] bg-[#0B111B] p-2.5 font-mono text-[11px] text-[#94A3B8]">
+                report_hash: {assuranceResult.report_hash}
+              </div>
+              {assuranceResult.findings.length > 0 && (
+                <div className="space-y-1 text-xs text-[#E8B35A]">
+                  {assuranceResult.findings.map((f, i) => (
+                    <div key={i}>
+                      <span className="font-mono font-semibold">{f.check_id}:</span> {f.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
     </div>

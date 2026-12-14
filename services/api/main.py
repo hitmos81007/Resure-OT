@@ -36,6 +36,7 @@ from services.api.model_engine import (
     solve_benchmark_model,
     start_background_model_init,
 )
+from services.api.assurance_routes import router as assurance_router
 from services.api.vault_routes import router as vault_router
 
 settings = get_settings()
@@ -123,6 +124,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 app.include_router(vault_router)
+app.include_router(assurance_router)
 
 
 @app.middleware("http")
