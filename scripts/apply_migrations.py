@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import psycopg
@@ -13,6 +14,7 @@ def main() -> int:
     db_url = env.get("DATABASE_URL", "").strip()
     if not db_url:
         raise RuntimeError("DATABASE_URL is not set in .env")
+    db_url = re.sub(r":\[([^\]]+)\]@", r":\1@", db_url)
 
     migrations_dir = Path("supabase/migrations")
     sql_files = sorted(migrations_dir.glob("*.sql"))

@@ -106,6 +106,8 @@ async def create_assurance_run(
                 ca_path=settings.openplc_ca_path,
                 verify_ssl=not settings.openplc_allow_insecure_localhost,
             )
+            if settings.openplc_username.strip() and settings.openplc_password:
+                plc_client.login(settings.openplc_username.strip(), settings.openplc_password)
             mb_client = OpenPLCModbusClient(host="127.0.0.1", port=503, mw_register_base=3)
         except OpenPLCBridgeError:
             plc_client = None

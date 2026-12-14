@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     supabase_jwt_audience: str = "authenticated"
     openplc_operational_url: str = ""
     openplc_sandbox_url: str = ""
+    openplc_username: str = ""
+    openplc_password: str = ""
     openplc_ca_path: str = ""
     openplc_allow_insecure_localhost: bool = False
     allowlisted_lab_sha256s: str = ""

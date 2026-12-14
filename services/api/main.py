@@ -129,7 +129,9 @@ app.include_router(assurance_router)
 
 @app.middleware("http")
 async def enforce_request_size_bounds(request: Request, call_next: Any) -> Response:
-    is_upload = request.url.path.endswith("/demo/integrity")
+    is_upload = request.url.path.endswith("/demo/integrity") or (
+        request.method == "POST" and request.url.path.endswith("/artifacts")
+    )
     limit = settings.max_upload_bytes + (512 * 1024) if is_upload else settings.max_json_body_bytes
 
     content_length = request.headers.get("content-length")
