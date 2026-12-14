@@ -197,6 +197,38 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
     }
   }
 
+  async function handleOneClickSampleVerify(tamper: boolean) {
+    if (!catalog) return;
+    setVerifying(true);
+    setVerifyError(null);
+    setIntegrityResult(null);
+    try {
+      const resp = await fetch(`${API_BASE_URL}${catalog.sample_artifact.download_path}`);
+      if (!resp.ok) throw new Error(`Sample fetch failed (HTTP ${resp.status})`);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      if (tamper && buf.length > 0) {
+        buf[buf.length - 1] = buf[buf.length - 1] ^ 0xff;
+      }
+      const fd = new FormData();
+      fd.append(
+        "file",
+        new Blob([buf], { type: "application/zip" }),
+        tamper ? "tampered-sample.zip" : catalog.sample_artifact.filename
+      );
+      fd.append("manifest_json", JSON.stringify(catalog.sample_artifact.manifest));
+      fd.append("signature_b64", catalog.sample_artifact.signature_b64);
+      if (catalog.sample_artifact.key_id) {
+        fd.append("key_id", catalog.sample_artifact.key_id);
+      }
+      const res = await api.verifyIntegrity(fd);
+      setIntegrityResult(res);
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : "Sample verification failed.");
+    } finally {
+      setVerifying(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0]">
       <div className="border-b border-[#263547] bg-[#141F2E] px-4 py-2 text-center text-xs text-[#94A3B8]">
@@ -397,14 +429,34 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
           <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
             <h2 className="text-base font-semibold">Non-Executing Artifact Integrity Verifier</h2>
             {catalog && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                <span className="font-mono text-[#94A3B8]">{catalog.sample_artifact.filename}</span>
-                <a
-                  href={`${API_BASE_URL}${catalog.sample_artifact.download_path}`}
-                  className="inline-flex items-center gap-1 text-[#54D9BB]"
-                >
-                  <Download className="h-3.5 w-3.5" /> Download Sample ZIP
-                </a>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                  <span className="font-mono text-[#94A3B8]">{catalog.sample_artifact.filename}</span>
+                  <a
+                    href={`${API_BASE_URL}${catalog.sample_artifact.download_path}`}
+                    className="inline-flex items-center gap-1 text-[#54D9BB]"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Sample ZIP
+                  </a>
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={verifying}
+                    onClick={() => void handleOneClickSampleVerify(false)}
+                    className="rounded border border-[#54D9BB]/40 bg-[#54D9BB]/10 px-3 py-1.5 font-medium text-[#54D9BB] hover:bg-[#54D9BB]/20 disabled:opacity-50"
+                  >
+                    Verify Approved Sample
+                  </button>
+                  <button
+                    type="button"
+                    disabled={verifying}
+                    onClick={() => void handleOneClickSampleVerify(true)}
+                    className="rounded border border-[#FF7777]/40 bg-[#FF7777]/10 px-3 py-1.5 font-medium text-[#FF7777] hover:bg-[#FF7777]/20 disabled:opacity-50"
+                  >
+                    Test Tampered Rejection
+                  </button>
+                </div>
               </div>
             )}
             <form onSubmit={(e) => void handleVerifyIntegrity(e)} className="space-y-3 text-xs">
@@ -455,6 +507,56 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
             )}
           </section>
         </div>
+
+        <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">
+              Recorded Local OpenPLC + SimBench Laboratory Evidence
+            </h2>
+            <StatusPill
+              tone={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "verified" : "review"}
+              label={
+                capabilities?.capabilities.openplc_v4_hosted_execution.available
+                  ? "Hosted Runner Connected"
+                  : "Recorded Local Evidence (Hosted OpenPLC Unavailable)"
+              }
+            />
+          </div>
+          <p className="text-xs text-[#94A3B8]">
+            {capabilities?.capabilities.openplc_v4_hosted_execution.available
+              ? "Live OpenPLC v4 sandbox runner is connected."
+              : "Hosted cloud OpenPLC execution is currently unprovisioned (returns INCONCLUSIVE for live runs). Below are verified outcomes recorded in the isolated local Docker OpenPLC v4.4.0 + SimBench laboratory."}
+          </p>
+          <div className="grid gap-3 md:grid-cols-2 text-xs">
+            <div className="rounded border border-[#54D9BB]/30 bg-[#0B111B] p-3 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#E2E8F0]">Safe Closed-Loop Recovery Run</span>
+                <StatusPill tone="verified" label="RECOMMENDED" />
+              </div>
+              <div className="font-mono text-[11px] text-[#94A3B8]">
+                Scenarios: normal_profile, peak_profile, reduced_generation · Policy: [0.94, 1.06] pu, &le; 85% loading
+              </div>
+              <div className="text-[#94A3B8]">
+                Verified Ed25519-signed assurance report with advancing PLC heartbeat and Modbus TCP round-trips.
+              </div>
+            </div>
+            <div className="rounded border border-[#FF7777]/30 bg-[#0B111B] p-3 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#E2E8F0]">450% Overload Stress &amp; Oscillation Run</span>
+                <StatusPill tone="failed" label="REJECTED" />
+              </div>
+              <div className="font-mono text-[11px] text-[#FF7777]">
+                Findings: POL-VOLT-01, POL-THERM-01, POL-OSC-01
+              </div>
+              <div className="text-[#94A3B8]">
+                Policy engine caught transient undervoltage/thermal violations and repeated switching before restoration.
+              </div>
+            </div>
+          </div>
+          <div className="text-[11px] text-[#94A3B8]">
+            Laboratory Limitations: Steady-state AC power flow (SimBench 1-LV-rural1--0-sw) and OpenPLC v4.4.0 sandbox only; does not certify production grid protection or universal PLC hardware compatibility. Human approval is always required.
+          </div>
+        </section>
       </main>
     </div>
   );

@@ -1,49 +1,51 @@
-# ReSure-OT
+# ReSure-OT — Cyber-Physical OT Backup & Recovery Assurance Platform
 
-**Industrial Cyber-Physical Recovery Assurance Platform**  
-*Don't just restore. Restore with confidence.*
+ReSure-OT verifies the cryptographic provenance, completeness, semantic configuration changes, and cyber-physical grid behaviour of OpenPLC v4 control backups against SimBench/pandapower benchmark models before authorized human recovery approval.
 
-> **Notice:** Controlled benchmark lab — not connected to a production grid.
+> **Laboratory Scope Notice:** ReSure-OT is a controlled cyber-physical laboratory platform using SimBench `1-LV-rural1--0-sw` steady-state AC power flow and OpenPLC Runtime v4.4.0. It does not certify production grid protection, transient stability, or universal PLC hardware compatibility, and never autonomously restores industrial equipment.
 
-## Capability Matrix (Sprint S0.1)
+## Live Deployments & Repository
+- **Frontend (Vercel):** https://web-wxmu.vercel.app
+- **Backend API (Railway):** https://resure-ot-production.up.railway.app
+- **Repository:** https://github.com/hitmos81007/Resure-OT
 
-| Capability | Status | Scope & Notes |
-|---|---|---|
-| FastAPI Health, Readiness & Capabilities | **Implemented & Verified** | Distinguishes `api_status` from `recovery_readiness: partial_foundation_only`. |
-| SimBench + `pandapower` AC Power Flow | **Implemented & Verified** | `1-LV-rural1--0-sw` (15 buses, 13 lines); weighted peak profile, bounded scaling, deterministic `model_fingerprint` and `result_hash`. |
-| SHA-256 + Ed25519 Non-Executing Verifier | **Implemented & Verified** | Bounded ZIP safety (`<=10 MiB`, `<=200` entries, no traversal/symlinks/nested archives), persistent `SIGNING_PRIVATE_KEY_B64` in hosted envs. |
-| React + TypeScript + Vite UI | **Implemented & Verified** | Wired to live API endpoints with `AbortController` timeouts and stale-result clearing. |
-| OpenPLC Runtime v4 Docker Lab | **Local Docker Verified** | `v4.4.0` (`sha256:b9f9ba...`) verified locally; isolated `resure-op-net` & `resure-sandbox-net` (`internal: true`). Editor v4 program & Modbus loop in **Sprint S1**. |
-| Supabase Auth, RLS & Artifact Vault | **Planned (Sprint S2)** | Initial SQL migration in `supabase/migrations/0001_initial_foundation.sql`; not yet applied or wired to API auth. |
-| Job Queue, Policy Engine & Signed Reports | **Planned (Sprint S3)** | Scheduled after S1 co-simulation and S2 vault. |
+## Architecture
+- **Frontend (`apps/web/`):** React 19, TypeScript, Vite, Tailwind CSS, React Flow (`@xyflow/react`), Recharts, Supabase Auth JS.
+- **Backend API (`services/api/`):** FastAPI, Pydantic v2, Ed25519/SHA-256 (`cryptography`), PyJWT JWKS verification, Supabase PostgREST + Private Storage (`recovery-artifacts`).
+- **OT Bridge (`services/ot_bridge/`):** OpenPLC Runtime v4 REST adapter + PyModbus TCP client (`OPENPLC_MODBUS_HOST`, `OPENPLC_MODBUS_PORT`, `OPENPLC_MODBUS_MW_BASE`).
+- **Assurance & Policy Engine (`services/worker/`):** Non-executing OpenPLC v4 bundle inspection, ST/I/O semantic diffing, gated OpenPLC + SimBench closed-loop co-simulation, independent safety policies (`[0.94, 1.06]` pu voltage, `<= 85%` line loading, oscillation & telemetry freshness checks), and signed Ed25519 assurance reports.
+- **Database (`supabase/migrations/0001`–`0006`):** Multi-tenant PostgreSQL schema with Row-Level Security (RLS) on all tenant tables and `service_role`-only `SECURITY DEFINER` transactional RPCs.
 
-## Environment Variables (Railway & Vercel)
-
-### Railway Backend (`services/api/Dockerfile`)
-- `ENVIRONMENT=production`
-- `REQUIRE_PERSISTENT_SIGNING_KEY=true`
-- `SIGNING_KEY_ID=resure-ot-lab-key-1`
-- `SIGNING_PRIVATE_KEY_B64=<32-byte raw Ed25519 private key in base64>` (generate locally; never commit)
-- `ALLOWED_ORIGINS=https://<your-vercel-domain>.vercel.app`
-- `DEMO_ENABLED=true`
-- `RATE_LIMIT_REQUESTS_PER_MINUTE=30`
-- `MAX_CONCURRENT_SOLVES=2`
-- `SOLVE_TIMEOUT_SECONDS=15.0`
-
-### Vercel Frontend (`apps/web`)
-- `VITE_API_BASE_URL=https://<your-railway-domain>.up.railway.app`
-
-> **Security:** Never expose OpenPLC REST (`8443`/`8444`) or Modbus TCP (`502`/`503`) ports publicly.
-
-## Local Quickstart
-
+## Local Setup & Verification
+### 1. Backend
 ```bash
-# Backend
-uv sync --frozen --extra dev
-uv run uvicorn services.api.main:app --reload --port 8000
-
-# Frontend
-cd apps/web
-npm install
-npm run dev
+uv sync --frozen
+uv run uvicorn services.api.main:app --host 127.0.0.1 --port 8000
+uv run pytest -v
 ```
+
+### 2. Frontend
+```bash
+npm --prefix apps/web ci
+npm --prefix apps/web run build
+npm --prefix apps/web run dev
+```
+
+### 3. Isolated OpenPLC v4 Laboratory (Docker)
+```bash
+docker compose -f lab/docker-compose.yml up -d
+uv run python -m scripts.verify_openplc_cosim
+uv run python -m scripts.verify_s5_adversarial_live
+```
+
+## Demonstration Workflow
+1. **Public Laboratory Demo** (`Explore Public Laboratory Demo` on landing page):
+   - Verify an approved sample OpenPLC v4 bundle (`PASS_DEFINED_CHECKS`) or test 1-byte tampered rejection (`REJECT`).
+   - Run SimBench `1-LV-rural1--0-sw` AC load-flow calculations across `baseline`, `peak_demand`, and `reduced_generation` with bus voltage charts and interactive React Flow topology.
+   - Inspect recorded local OpenPLC safe (`RECOMMENDED`) and `450%` overload unsafe (`REJECTED`) evidence when hosted OpenPLC is unprovisioned.
+2. **Authenticated Operator Workspace**:
+   - Sign up (create a private laboratory organization or request access to an existing one), register assets, upload OpenPLC v4 `.zip` bundles, compare against active baselines, execute closed-loop assurance runs, inspect/verify/download Ed25519-signed reports, and record non-autonomous human recovery decisions.
+
+## Hosted OpenPLC Options
+1. **Dedicated Privately Networked Runner (Recommended):** Deploy the pinned OpenPLC v4.4.0 container on a Railway private network (`openplc-sandbox.railway.internal`, no public ingress/egress), serialized via backend job locking and `ALLOWLISTED_LAB_SHA256S`. Estimated cost: **\$5–\$15/month**.
+2. **Local Docker Lab via Outbound-Only Job Relay:** Keep OpenPLC in local Docker and have a local worker poll an authenticated HTTPS job queue on Railway (outbound TLS only; no inbound ports opened). Cost: **\$0 cloud runner**, dependent on local workstation uptime.

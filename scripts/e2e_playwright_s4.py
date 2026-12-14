@@ -178,14 +178,17 @@ def main() -> int:
             page.screenshot(path=str(shot_dir / "03_forgot_password.png"), full_page=True)
             print("E2E 2. Sign Up & Forgot Password views verified.")
 
-            # 3. Public Laboratory Demo
+            # 3. Public Laboratory Demo (power flow + one-click valid & tampered verification)
             page.get_by_role("button", name="Explore Public Laboratory Demo").click()
             page.wait_for_load_state("networkidle")
-            page.wait_for_timeout(1200)
-            assert "Public Laboratory Demo" in page.locator("body").inner_text()
+            page.wait_for_selector("text=Verify Approved Sample", timeout=15000)
+            page.get_by_role("button", name="Verify Approved Sample").click()
+            page.wait_for_selector("text=PASS_DEFINED_CHECKS", timeout=15000)
+            page.get_by_role("button", name="Test Tampered Rejection").click()
+            page.wait_for_selector("text=REJECT", timeout=15000)
             page.screenshot(path=str(shot_dir / "04_public_demo.png"), full_page=True)
             page.get_by_role("button", name="Back to Sign In").click()
-            print("E2E 3. Public Laboratory Demo verified.")
+            print("E2E 3. Public Laboratory Demo (approved + tampered sample verification) verified.")
 
             # 4. Login as Engineer -> Register Asset -> Upload Backup
             page.locator("input[type='email']").fill(eng_email)

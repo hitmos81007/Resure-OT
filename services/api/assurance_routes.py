@@ -108,6 +108,10 @@ async def create_assurance_run(
     plc_client = None
     mb_client = None
     if settings.openplc_sandbox_url.strip():
+        modbus_host = settings.openplc_modbus_host.strip()
+        modbus_port = int(settings.openplc_modbus_port)
+        if not modbus_host or not (1 <= modbus_port <= 65535):
+            raise HTTPException(status_code=500, detail="Invalid server-side Modbus host/port configuration.")
         try:
             plc_client = OpenPLCRuntimeClient(
                 settings.openplc_sandbox_url.strip(),
@@ -116,7 +120,11 @@ async def create_assurance_run(
             )
             if settings.openplc_username.strip() and settings.openplc_password:
                 plc_client.login(settings.openplc_username.strip(), settings.openplc_password)
-            mb_client = OpenPLCModbusClient(host="127.0.0.1", port=503, mw_register_base=3)
+            mb_client = OpenPLCModbusClient(
+                host=modbus_host,
+                port=modbus_port,
+                mw_register_base=int(settings.openplc_modbus_mw_base),
+            )
         except OpenPLCBridgeError:
             plc_client = None
             mb_client = None

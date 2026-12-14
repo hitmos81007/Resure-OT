@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     supabase_jwt_audience: str = "authenticated"
     openplc_operational_url: str = ""
     openplc_sandbox_url: str = ""
+    openplc_modbus_host: str = "127.0.0.1"
+    openplc_modbus_port: int = 503
+    openplc_modbus_mw_base: int = 3
     openplc_username: str = ""
     openplc_password: str = ""
     openplc_ca_path: str = ""

@@ -128,7 +128,8 @@ def main() -> int:
 
         pol = evaluate_cosim_policies(stress_traces)
         assert pol.decision == "REJECTED", f"Expected REJECTED on live 260% stress, got {pol.decision}: {pol.findings}"
-        peak_tr = next(t for t in stress_traces if t["scenario"] == "peak_profile")
+        peak_tr = next(t for t in stress_traces if t.get("scenario") == "peak_profile")
+        assert peak_tr.get("cosim_status") == "COMPLETED", peak_tr
         print(
             "ADV 7. Genuine Live OpenPLC unsafe dynamic outcome verified:",
             pol.decision,
