@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from services.api import auth as api_auth
-from services.api.crypto import SigningService, sha256_hex
+from services.api.crypto import SigningService, canonical_json_bytes, sha256_hex
 from services.api.main import app
 from services.ot_bridge.modbus_client import OpenPLCModbusClient
 from services.ot_bridge.openplc_client import CompilationResult, OpenPLCRuntimeClient
@@ -89,6 +89,13 @@ def test_policy_engine_detects_oscillation_voltage_thermal_and_missing_scenarios
     r_ok = evaluate_cosim_policies(_all_ok_scenarios())
     assert r_ok.decision == "RECOMMENDED"
 
+    # Missing vm_pu_max -> INCONCLUSIVE (must never fall back to vm_pu_min)
+    missing_vmax = _all_ok_scenarios()
+    del missing_vmax[0]["trace"][0]["after"]["vm_pu_max"]
+    r_missing_vmax = evaluate_cosim_policies(missing_vmax)
+    assert r_missing_vmax.decision == "INCONCLUSIVE"
+    assert any(f["check_id"] == "POL-STAB-01" for f in r_missing_vmax.findings)
+
 
 def test_assurance_pipeline_gates_allowlist_and_revoked_key() -> None:
     signer = SigningService(key_id="s3-test-k1")
@@ -130,6 +137,25 @@ def test_assurance_pipeline_gates_allowlist_and_revoked_key() -> None:
     )
     assert res_unallow["decision"] == "REJECTED"
     fake_plc.upload_and_compile.assert_not_called()
+
+    # 2b. Empty or None allowlist -> REJECTED by default (fail-closed)
+    for empty_allow in (None, set()):
+        res_empty = evaluate_recovery_candidate(
+            artifact_id="art-1",
+            asset_id="asset-1",
+            candidate_bytes=bundle,
+            manifest=manifest,
+            signature_b64=sig,
+            key_id="s3-test-k1",
+            signing_service=signer,
+            baseline_bytes=bundle,
+            baseline_verified=True,
+            allowlisted_sha256s=empty_allow,
+            openplc_client=fake_plc,
+            modbus_client=fake_mb,
+        )
+        assert res_empty["decision"] == "REJECTED"
+        fake_plc.upload_and_compile.assert_not_called()
 
     # 3. Missing/unverified baseline -> REJECTED
     res_nobase = evaluate_recovery_candidate(
@@ -208,9 +234,20 @@ async def test_human_decision_verifies_persisted_run_and_report_signature() -> N
         mock_store = MagicMock()
         mock_store.get_active_membership.return_value = {"org_id": "org-1", "user_id": "u-app", "role": "approver", "status": "active"}
 
-        rep_ok = {"run_id": "run-rec", "decision": "RECOMMENDED"}
+        rep_ok = {
+            "run_id": "run-rec",
+            "asset_id": "asset-1",
+            "artifact_sha256": "a" * 64,
+            "decision": "RECOMMENDED",
+        }
+        rep_ok_hash = sha256_hex(canonical_json_bytes(rep_ok))
         sig_ok = signing_service.sign_canonical_manifest(rep_ok, context="resure-ot:report:v1")
-        rep_rej = {"run_id": "run-rej", "decision": "REJECTED"}
+        rep_rej = {
+            "run_id": "run-rej",
+            "asset_id": "asset-1",
+            "artifact_sha256": "a" * 64,
+            "decision": "REJECTED",
+        }
         sig_rej = signing_service.sign_canonical_manifest(rep_rej, context="resure-ot:report:v1")
 
         with patch.object(api_auth, "verify_supabase_jwt", return_value={"sub": "u-app"}), patch(
@@ -227,10 +264,10 @@ async def test_human_decision_verifies_persisted_run_and_report_signature() -> N
 
             # 2. Persisted REJECTED run cannot be approved -> 409
             mock_store.get_validation_run_and_report.return_value = (
-                {"id": "run-rej", "status": "complete", "decision": "REJECTED", "requested_by": "u-eng", "artifact_id": "a1"},
-                {"report_json": rep_rej, "signature": sig_rej, "key_id": signing_service.key_id},
+                {"id": "run-rej", "status": "complete", "decision": "REJECTED", "requested_by": "u-eng", "artifact_id": "a1", "asset_id": "asset-1", "artifact_sha256": "a" * 64},
+                {"report_json": rep_rej, "signature": sig_rej, "key_id": signing_service.key_id, "report_hash": sha256_hex(canonical_json_bytes(rep_rej))},
             )
-            mock_store.get_artifact.return_value = {"id": "a1", "uploader_id": "u-eng"}
+            mock_store.get_artifact.return_value = {"id": "a1", "uploader_id": "u-eng", "sha256": "a" * 64}
             r_409 = await client.post(
                 "/api/v1/runs/run-rej/decision",
                 headers={"Authorization": "Bearer valid"},
@@ -238,10 +275,24 @@ async def test_human_decision_verifies_persisted_run_and_report_signature() -> N
             )
             assert r_409.status_code == 409
 
-            # 3. Persisted RECOMMENDED run with valid signature -> 200
+            # 2b. Mismatched asset_id between run and report_json -> 409
+            rep_bad_asset = {"run_id": "run-rec", "asset_id": "asset-OTHER", "artifact_sha256": "a" * 64, "decision": "RECOMMENDED"}
+            sig_bad_asset = signing_service.sign_canonical_manifest(rep_bad_asset, context="resure-ot:report:v1")
             mock_store.get_validation_run_and_report.return_value = (
-                {"id": "run-rec", "status": "complete", "decision": "RECOMMENDED", "requested_by": "u-eng", "artifact_id": "a1"},
-                {"report_json": rep_ok, "signature": sig_ok, "key_id": signing_service.key_id},
+                {"id": "run-rec", "status": "complete", "decision": "RECOMMENDED", "requested_by": "u-eng", "artifact_id": "a1", "asset_id": "asset-1", "artifact_sha256": "a" * 64},
+                {"report_json": rep_bad_asset, "signature": sig_bad_asset, "key_id": signing_service.key_id},
+            )
+            r_mismatch = await client.post(
+                "/api/v1/runs/run-rec/decision",
+                headers={"Authorization": "Bearer valid"},
+                json={"human_decision": "approved_for_reviewed_recovery", "rationale": "mismatch"},
+            )
+            assert r_mismatch.status_code == 409
+
+            # 3. Persisted RECOMMENDED run with valid signature and matching bindings -> 200
+            mock_store.get_validation_run_and_report.return_value = (
+                {"id": "run-rec", "status": "complete", "decision": "RECOMMENDED", "requested_by": "u-eng", "artifact_id": "a1", "asset_id": "asset-1", "artifact_sha256": "a" * 64},
+                {"report_json": rep_ok, "signature": sig_ok, "key_id": signing_service.key_id, "report_hash": rep_ok_hash},
             )
             mock_store.record_human_recovery_decision.return_value = {"id": "dec-1", "decision": "approved_for_reviewed_recovery"}
             r_200 = await client.post(
@@ -251,3 +302,47 @@ async def test_human_decision_verifies_persisted_run_and_report_signature() -> N
             )
             assert r_200.status_code == 200
             assert r_200.json()["auto_restore_executed"] is False
+
+
+@pytest.mark.asyncio
+async def test_s4_overview_runs_and_onboarding_endpoints() -> None:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        mock_store = MagicMock()
+        mock_store.get_active_membership.return_value = {"org_id": "org-1", "user_id": "u-1", "role": "engineer", "status": "active"}
+        mock_store.list_assets.return_value = [{"id": "asset-1", "name": "Feeder PLC"}]
+        mock_store.list_artifacts.return_value = [{"id": "art-1", "state": "approved"}]
+        mock_store.list_baselines.return_value = [{"id": "base-1", "status": "active"}]
+        mock_store.list_validation_runs.return_value = [
+            {"id": "run-1", "decision": "RECOMMENDED", "status": "complete", "created_at": "2026-01-01T00:00:00Z"}
+        ]
+        mock_store.list_audit_events.return_value = [{"id": "ev-1", "event_type": "artifact_uploaded"}]
+        mock_store.onboard_new_private_org.return_value = {
+            "organization": {"id": "org-new", "name": "Grid Lab"},
+            "membership": {"role": "engineer", "status": "active"},
+        }
+
+        with patch.object(api_auth, "verify_supabase_jwt", return_value={"sub": "u-1", "email": "eng@lab.local"}), patch(
+            "services.api.supabase_store.get_supabase_store", return_value=mock_store
+        ), patch("services.api.assurance_routes.get_supabase_store", return_value=mock_store):
+            r_ov = await client.get("/api/v1/overview", headers={"Authorization": "Bearer valid"})
+            assert r_ov.status_code == 200
+            assert r_ov.json()["counts"]["assets"] == 1
+            assert r_ov.json()["counts"]["active_baselines"] == 1
+
+            r_runs = await client.get("/api/v1/runs", headers={"Authorization": "Bearer valid"})
+            assert r_runs.status_code == 200
+            assert len(r_runs.json()["runs"]) == 1
+
+            r_onb = await client.post(
+                "/api/v1/onboarding/register-org",
+                headers={"Authorization": "Bearer valid"},
+                json={
+                    "full_name": "Ada Lovelace",
+                    "org_name": "Grid Lab",
+                    "org_slug": "grid-lab",
+                    "designation": "OT Engineer",
+                    "industry_sector": "Electric Utility",
+                },
+            )
+            assert r_onb.status_code == 201
+            assert r_onb.json()["organization"]["name"] == "Grid Lab"

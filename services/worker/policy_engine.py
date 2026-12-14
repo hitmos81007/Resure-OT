@@ -119,10 +119,10 @@ def evaluate_cosim_policies(
                 before.get("vm_pu_min"),
                 before.get("line_loading_max_pct"),
                 after.get("vm_pu_min"),
-                after.get("vm_pu_max", after.get("vm_pu_min")),
+                after.get("vm_pu_max"),
                 after.get("line_loading_max_pct"),
             ]
-            if any(v is None or not math.isfinite(float(v)) for v in nums):
+            if any(v is None or isinstance(v, bool) or not math.isfinite(float(v)) for v in nums):
                 telemetry_valid = False
                 break
             if plc_out.get("AckSeq") != plc_in.get("InputSeq"):
@@ -154,7 +154,7 @@ def evaluate_cosim_policies(
         initial_stressed = (vm_min_initial < 0.94) or (loading_initial > 85.0)
 
         vm_min_final = float(final_step["after"]["vm_pu_min"])
-        vm_max_final = float(final_step["after"].get("vm_pu_max", vm_min_final))
+        vm_max_final = float(final_step["after"]["vm_pu_max"])
         loading_final = float(final_step["after"]["line_loading_max_pct"])
 
         if vm_min_final < 0.94 or vm_max_final > 1.06:

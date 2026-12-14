@@ -9,9 +9,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from services.api.auth import AuthenticatedMember, require_member
+from services.api.auth import AuthenticatedMember, get_current_user_claims, require_member
 from services.api.config import get_settings
-from services.api.crypto import constant_time_hex_equal, sha256_hex
+from services.api.crypto import canonical_json_bytes, constant_time_hex_equal, sha256_hex
 from services.api.supabase_store import SupabaseStoreError, get_supabase_store
 from services.ot_bridge.modbus_client import OpenPLCModbusClient
 from services.ot_bridge.openplc_client import OpenPLCBridgeError, OpenPLCRuntimeClient
@@ -93,7 +93,8 @@ async def create_assurance_run(
             else:
                 baseline_error = f"Trusted baseline verification failed ({sig_msg})."
 
-    allowlist: set[str] | None = None
+    # Empty allowlist denies arbitrary execution by default
+    allowlist: set[str] = set()
     if settings.allowlisted_lab_sha256s.strip():
         allowlist = {h.strip().lower() for h in settings.allowlisted_lab_sha256s.split(",") if h.strip()}
 
@@ -189,9 +190,19 @@ def record_human_recovery_decision(
     if run_row.get("status") != "complete":
         raise HTTPException(status_code=409, detail=f"Validation run is in status '{run_row.get('status')}', not complete.")
 
-    # Verify signed report integrity before trusting persisted decision
+    # Verify signed report identity, decision, artifact hash, asset ID, and run ID against persisted records
+    rep_json = dict(report_row["report_json"])
+    if (
+        str(rep_json.get("run_id")) != run_id
+        or str(rep_json.get("asset_id")) != str(run_row.get("asset_id"))
+        or str(rep_json.get("artifact_sha256")) != str(run_row.get("artifact_sha256"))
+        or str(rep_json.get("decision")) != str(run_row.get("decision"))
+        or not constant_time_hex_equal(sha256_hex(canonical_json_bytes(rep_json)), str(report_row.get("report_hash", "")))
+    ):
+        raise HTTPException(status_code=409, detail="Signed report payload metadata does not match persisted validation run.")
+
     sig_ok, sig_msg = signing_service.verify_canonical_manifest(
-        manifest=dict(report_row["report_json"]),
+        manifest=rep_json,
         signature_b64=str(report_row["signature"]),
         key_id=str(report_row["key_id"]),
         context="resure-ot:report:v1",
@@ -241,3 +252,115 @@ def record_human_recovery_decision(
         "auto_restore_executed": False,
         "note": "Human recovery decision persisted. No autonomous equipment restoration is performed.",
     }
+
+
+@router.get("/runs")
+def list_org_runs(
+    limit: int = 50,
+    member: AuthenticatedMember = Depends(require_member()),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    return {"runs": store.list_validation_runs(member.org_id, limit=min(max(limit, 1), 100))}
+
+
+@router.get("/runs/{run_id}")
+def get_org_run_detail(
+    run_id: str,
+    member: AuthenticatedMember = Depends(require_member()),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    run_row, report_row = store.get_validation_run_and_report(member.org_id, run_id)
+    if run_row is None:
+        raise HTTPException(status_code=404, detail="Validation run not found in organization.")
+    return {"run": run_row, "report": report_row}
+
+
+@router.get("/approvals/queue")
+def get_approval_queue(
+    member: AuthenticatedMember = Depends(require_member()),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    artifacts = [a for a in store.list_artifacts(member.org_id) if a.get("state") == "pending_review"]
+    runs = [
+        r
+        for r in store.list_validation_runs(member.org_id, limit=50)
+        if r.get("decision") == "RECOMMENDED" and not r.get("recovery_decision")
+    ]
+    return {"pending_artifacts": artifacts, "pending_recovery_runs": runs}
+
+
+@router.get("/overview")
+def get_org_overview(
+    member: AuthenticatedMember = Depends(require_member()),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    assets = store.list_assets(member.org_id)
+    artifacts = store.list_artifacts(member.org_id)
+    baselines = store.list_baselines(member.org_id)
+    runs = store.list_validation_runs(member.org_id, limit=10)
+    return {
+        "counts": {
+            "assets": len(assets),
+            "artifacts": len(artifacts),
+            "active_baselines": sum(1 for b in baselines if b.get("status") == "active"),
+            "pending_reviews": sum(1 for a in artifacts if a.get("state") == "pending_review"),
+            "validation_runs": len(runs),
+        },
+        "recent_runs": runs[:5],
+    }
+
+
+class OnboardOrgRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    designation: str = Field(..., min_length=2, max_length=120)
+    industry_sector: str = Field(..., min_length=2, max_length=120)
+    org_name: str = Field(..., min_length=2, max_length=120)
+    org_slug: str = Field(..., min_length=2, max_length=64, pattern="^[a-z0-9-]+$")
+
+
+class RequestAccessBody(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    designation: str = Field(..., min_length=2, max_length=120)
+    industry_sector: str = Field(..., min_length=2, max_length=120)
+    org_slug: str = Field(..., min_length=2, max_length=64, pattern="^[a-z0-9-]+$")
+
+
+@router.post("/onboarding/register-org", status_code=201)
+def onboarding_register_org(
+    req: OnboardOrgRequest,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    user_id = str(claims["sub"])
+    try:
+        res = store.onboard_new_private_org(
+            user_id=user_id,
+            full_name=req.full_name.strip(),
+            designation=req.designation.strip(),
+            industry_sector=req.industry_sector.strip(),
+            org_name=req.org_name.strip(),
+            org_slug=req.org_slug.strip(),
+        )
+        return res
+    except SupabaseStoreError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/onboarding/request-access", status_code=201)
+def onboarding_request_access(
+    req: RequestAccessBody,
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    user_id = str(claims["sub"])
+    try:
+        res = store.request_existing_org_access(
+            user_id=user_id,
+            full_name=req.full_name.strip(),
+            designation=req.designation.strip(),
+            industry_sector=req.industry_sector.strip(),
+            org_slug=req.org_slug.strip(),
+        )
+        return {"request": res, "note": "Access request submitted as pending; administrator approval required."}
+    except SupabaseStoreError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

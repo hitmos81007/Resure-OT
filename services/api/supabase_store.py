@@ -317,23 +317,113 @@ class SupabaseStore:
         self,
         run_row: dict[str, Any],
         report_row: dict[str, Any],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=15.0) as c:
+            r = c.post(
+                f"{self.base_url}/rest/v1/rpc/persist_validation_run_and_report_tx",
+                headers=self._headers,
+                json={"p_run": run_row, "p_report": report_row},
+            )
+            if r.status_code >= 400:
+                raise SupabaseStoreError(f"Transactional run/report persist failed ({r.status_code}): {r.text[:200]}")
+            return r.json()
+
+    def list_validation_runs(self, org_id: str, limit: int = 50) -> list[dict[str, Any]]:
         with httpx.Client(timeout=10.0) as c:
-            rr = c.post(
+            rr = c.get(
                 self._rest_url("validation_runs"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "order": "started_at.desc", "limit": str(limit)},
+            )
+            rr.raise_for_status()
+            runs = rr.json()
+            rd = c.get(
+                self._rest_url("recovery_decisions"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}"},
+            )
+            rd.raise_for_status()
+            dec_by_run = {d["run_id"]: d for d in rd.json()}
+            for r in runs:
+                r["recovery_decision"] = dec_by_run.get(r["id"])
+            return runs
+
+    def get_organization_by_slug(self, slug: str) -> dict[str, Any] | None:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(self._rest_url("organizations"), headers=self._headers, params={"slug": f"eq.{slug}"})
+            r.raise_for_status()
+            rows = r.json()
+            return rows[0] if rows else None
+
+    def onboard_new_private_org(
+        self,
+        user_id: str,
+        full_name: str,
+        designation: str,
+        industry_sector: str,
+        org_name: str,
+        org_slug: str,
+    ) -> dict[str, Any]:
+        if self.get_active_membership(user_id) is not None:
+            raise SupabaseStoreError("User already belongs to an active organization.")
+        with httpx.Client(timeout=10.0) as c:
+            c.post(
+                self._rest_url("user_profiles"),
+                headers={**self._headers, "Prefer": "resolution=merge-duplicates"},
+                json={
+                    "user_id": user_id,
+                    "full_name": full_name,
+                    "designation": designation,
+                    "industry_sector": industry_sector,
+                },
+            ).raise_for_status()
+
+            ro = c.post(
+                self._rest_url("organizations"),
                 headers={**self._headers, "Prefer": "return=representation"},
-                json=run_row,
+                json={"name": org_name, "slug": org_slug},
+            )
+            if ro.status_code >= 400:
+                raise SupabaseStoreError(f"Organization creation failed ({ro.status_code}): {ro.text[:160]}")
+            org = ro.json()[0]
+
+            c.post(
+                self._rest_url("memberships"),
+                headers=self._headers,
+                json={"org_id": org["id"], "user_id": user_id, "role": "admin", "status": "active"},
+            ).raise_for_status()
+            return {"org_id": org["id"], "org_name": org["name"], "org_slug": org["slug"], "role": "admin"}
+
+    def request_existing_org_access(
+        self,
+        user_id: str,
+        full_name: str,
+        designation: str,
+        industry_sector: str,
+        org_slug: str,
+    ) -> dict[str, Any]:
+        org = self.get_organization_by_slug(org_slug)
+        if org is None:
+            raise SupabaseStoreError(f"Organization '{org_slug}' not found.")
+        with httpx.Client(timeout=10.0) as c:
+            c.post(
+                self._rest_url("user_profiles"),
+                headers={**self._headers, "Prefer": "resolution=merge-duplicates"},
+                json={
+                    "user_id": user_id,
+                    "full_name": full_name,
+                    "designation": designation,
+                    "industry_sector": industry_sector,
+                },
+            ).raise_for_status()
+            rr = c.post(
+                self._rest_url("org_access_requests"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json={"org_id": org["id"], "user_id": user_id, "requested_role": "engineer", "status": "pending"},
             )
             if rr.status_code >= 400:
-                raise SupabaseStoreError(f"Validation run insert failed ({rr.status_code}): {rr.text[:200]}")
-            rp = c.post(
-                self._rest_url("reports"),
-                headers={**self._headers, "Prefer": "return=representation"},
-                json=report_row,
-            )
-            if rp.status_code >= 400:
-                raise SupabaseStoreError(f"Report insert failed ({rp.status_code}): {rp.text[:200]}")
-            return rr.json()[0], rp.json()[0]
+                raise SupabaseStoreError(f"Access request failed ({rr.status_code}): {rr.text[:160]}")
+            return rr.json()[0]
 
     def get_validation_run_and_report(self, org_id: str, run_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         with httpx.Client(timeout=10.0) as c:

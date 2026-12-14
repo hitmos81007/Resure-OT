@@ -159,8 +159,8 @@ def evaluate_recovery_candidate(
         }
     )
 
-    # Gate: Allowlist check before any runtime execution (unallowlisted uploads stay inspection-only)
-    if allowlisted_sha256s is not None and observed_sha256 not in allowlisted_sha256s:
+    # Gate: Allowlist check before any runtime execution (empty allowlist denies arbitrary execution by default)
+    if not allowlisted_sha256s or observed_sha256 not in allowlisted_sha256s:
         stages.append(
             {
                 "stage": "openplc_execution_and_cosim",

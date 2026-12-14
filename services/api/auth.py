@@ -49,6 +49,7 @@ def verify_supabase_jwt(token: str) -> dict[str, Any]:
             algorithms=["ES256", "RS256", "EdDSA"],
             issuer=issuer,
             audience=audience,
+            leeway=10,
             options={"require": ["exp", "sub", "iss", "aud"]},
         )
         return payload
