@@ -364,35 +364,147 @@ class SupabaseStore:
         org_name: str,
         org_slug: str,
     ) -> dict[str, Any]:
-        if self.get_active_membership(user_id) is not None:
-            raise SupabaseStoreError("User already belongs to an active organization.")
-        with httpx.Client(timeout=10.0) as c:
-            c.post(
-                self._rest_url("user_profiles"),
-                headers={**self._headers, "Prefer": "resolution=merge-duplicates"},
-                json={
-                    "user_id": user_id,
-                    "full_name": full_name,
-                    "designation": designation,
-                    "industry_sector": industry_sector,
-                },
-            ).raise_for_status()
-
-            ro = c.post(
-                self._rest_url("organizations"),
-                headers={**self._headers, "Prefer": "return=representation"},
-                json={"name": org_name, "slug": org_slug},
-            )
-            if ro.status_code >= 400:
-                raise SupabaseStoreError(f"Organization creation failed ({ro.status_code}): {ro.text[:160]}")
-            org = ro.json()[0]
-
-            c.post(
-                self._rest_url("memberships"),
+        with httpx.Client(timeout=15.0) as c:
+            r = c.post(
+                f"{self.base_url}/rest/v1/rpc/onboard_private_org_tx",
                 headers=self._headers,
-                json={"org_id": org["id"], "user_id": user_id, "role": "admin", "status": "active"},
-            ).raise_for_status()
-            return {"org_id": org["id"], "org_name": org["name"], "org_slug": org["slug"], "role": "admin"}
+                json={
+                    "p_user_id": user_id,
+                    "p_full_name": full_name,
+                    "p_designation": designation,
+                    "p_industry_sector": industry_sector,
+                    "p_org_name": org_name,
+                    "p_org_slug": org_slug,
+                },
+            )
+            if r.status_code >= 400:
+                raise SupabaseStoreError(f"Organization onboarding failed ({r.status_code}): {r.text[:200]}")
+            res = r.json()
+            org = res["organization"]
+            mem = res["membership"]
+            return {
+                "org_id": org["id"],
+                "org_name": org["name"],
+                "org_slug": org["slug"],
+                "role": mem["role"],
+                "organization": org,
+                "membership": mem,
+                "idempotent": bool(res.get("idempotent", False)),
+            }
+
+    def get_onboarding_status(self, user_id: str) -> dict[str, Any]:
+        membership = self.get_active_membership(user_id)
+        with httpx.Client(timeout=10.0) as c:
+            rp = c.get(
+                self._rest_url("user_profiles"),
+                headers=self._headers,
+                params={"user_id": f"eq.{user_id}"},
+            )
+            rp.raise_for_status()
+            profiles = rp.json()
+
+            rr = c.get(
+                self._rest_url("org_access_requests"),
+                headers=self._headers,
+                params={"user_id": f"eq.{user_id}", "order": "created_at.desc"},
+            )
+            rr.raise_for_status()
+            reqs = rr.json()
+            for req in reqs:
+                ro = c.get(
+                    self._rest_url("organizations"),
+                    headers=self._headers,
+                    params={"id": f"eq.{req['org_id']}", "select": "id,name,slug"},
+                )
+                if ro.status_code == 200 and ro.json():
+                    req["organization"] = ro.json()[0]
+        return {
+            "has_membership": membership is not None,
+            "membership": membership,
+            "profile": profiles[0] if profiles else None,
+            "access_requests": reqs,
+        }
+
+    def list_org_access_requests(self, org_id: str) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.get(
+                self._rest_url("org_access_requests"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "order": "created_at.desc"},
+            )
+            r.raise_for_status()
+            rows = r.json()
+            for row in rows:
+                rp = c.get(
+                    self._rest_url("user_profiles"),
+                    headers=self._headers,
+                    params={"user_id": f"eq.{row['user_id']}"},
+                )
+                if rp.status_code == 200 and rp.json():
+                    row["profile"] = rp.json()[0]
+            return rows
+
+    def review_org_access_request(
+        self,
+        org_id: str,
+        request_id: str,
+        reviewer_id: str,
+        decision: str,
+        assigned_role: str,
+        rationale: str,
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=15.0) as c:
+            r = c.post(
+                f"{self.base_url}/rest/v1/rpc/review_org_access_request_tx",
+                headers=self._headers,
+                json={
+                    "p_org_id": org_id,
+                    "p_request_id": request_id,
+                    "p_reviewer_id": reviewer_id,
+                    "p_decision": decision,
+                    "p_assigned_role": assigned_role,
+                    "p_rationale": rationale,
+                },
+            )
+            if r.status_code >= 400:
+                raise SupabaseStoreError(f"Access request review failed ({r.status_code}): {r.text[:200]}")
+            return r.json()
+
+    def invite_org_member(self, org_id: str, email: str, role: str) -> dict[str, Any]:
+        if role not in ("engineer", "reviewer", "approver"):
+            raise SupabaseStoreError("Invited role must be engineer, reviewer, or approver.")
+        target_user_id: str | None = None
+        invited_via_email = False
+        with httpx.Client(timeout=15.0) as c:
+            rl = c.get(f"{self.base_url}/auth/v1/admin/users", headers=self._headers, params={"per_page": "200"})
+            if rl.status_code < 400:
+                for u in rl.json().get("users", []):
+                    if str(u.get("email", "")).lower() == email.lower():
+                        target_user_id = str(u["id"])
+                        break
+            if target_user_id is None:
+                ri = c.post(
+                    f"{self.base_url}/auth/v1/invite",
+                    headers=self._headers,
+                    json={"email": email},
+                )
+                if ri.status_code >= 400:
+                    raise SupabaseStoreError(f"User invitation failed ({ri.status_code}): {ri.text[:160]}")
+                target_user_id = str(ri.json()["id"])
+                invited_via_email = True
+
+            rm = c.post(
+                self._rest_url("memberships"),
+                headers={**self._headers, "Prefer": "resolution=merge-duplicates,return=representation"},
+                json={"org_id": org_id, "user_id": target_user_id, "role": role, "status": "active"},
+            )
+            if rm.status_code >= 400:
+                raise SupabaseStoreError(f"Membership provisioning failed ({rm.status_code}): {rm.text[:160]}")
+            return {
+                "membership": rm.json()[0],
+                "email": email,
+                "invited_via_email": invited_via_email,
+            }
 
     def request_existing_org_access(
         self,

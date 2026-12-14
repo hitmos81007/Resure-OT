@@ -106,15 +106,54 @@ def evaluate_cosim_policies(
             continue
 
         trace = res["trace"]
-        # Validate finite measurements and fresh ack/heartbeat on every step
+        if not isinstance(trace, list) or len(trace) < 2:
+            has_inconclusive = True
+            findings.append(
+                {
+                    "check_id": "POL-STAB-01",
+                    "scenario": scenario,
+                    "severity": "critical",
+                    "status": "inconclusive",
+                    "message": f"Incomplete scenario trace in '{scenario}' (minimum 2 co-simulation steps required).",
+                    "remedy_text": "Verify full bounded co-simulation loop completion before policy evaluation.",
+                }
+            )
+            continue
+
+        # Validate finite measurements, types, ranges, and advancing ack/heartbeat on every step
         telemetry_valid = True
         prev_hb: int | None = None
+        prev_seq: int | None = None
+        parsed_steps: list[tuple[float, float, float]] = []
         for step in trace:
+            if not isinstance(step, dict):
+                telemetry_valid = False
+                break
             after = step.get("after") or {}
             before = step.get("before") or {}
             plc_in = step.get("plc_inputs") or {}
             plc_out = step.get("plc_outputs_logical") or {}
             hb = step.get("heartbeat_counter")
+            input_seq = plc_in.get("InputSeq")
+            ack_seq = plc_out.get("AckSeq")
+
+            if (
+                not isinstance(input_seq, int)
+                or isinstance(input_seq, bool)
+                or not isinstance(ack_seq, int)
+                or isinstance(ack_seq, bool)
+                or ack_seq != input_seq
+                or (prev_seq is not None and input_seq <= prev_seq)
+            ):
+                telemetry_valid = False
+                break
+            prev_seq = input_seq
+
+            if not isinstance(hb, int) or isinstance(hb, bool) or (prev_hb is not None and hb == prev_hb):
+                telemetry_valid = False
+                break
+            prev_hb = hb
+
             nums = [
                 before.get("vm_pu_min"),
                 before.get("line_loading_max_pct"),
@@ -122,16 +161,22 @@ def evaluate_cosim_policies(
                 after.get("vm_pu_max"),
                 after.get("line_loading_max_pct"),
             ]
-            if any(v is None or isinstance(v, bool) or not math.isfinite(float(v)) for v in nums):
+            try:
+                floats = [float(v) for v in nums]  # type: ignore[arg-type]
+            except (TypeError, ValueError):
                 telemetry_valid = False
                 break
-            if plc_out.get("AckSeq") != plc_in.get("InputSeq"):
+            if any(isinstance(v, bool) or v is None for v in nums) or any(not math.isfinite(f) for f in floats):
                 telemetry_valid = False
                 break
-            if hb is None or (prev_hb is not None and int(hb) == int(prev_hb)):
+            b_vmin, b_load, a_vmin, a_vmax, a_load = floats
+            if not (0.0 < b_vmin <= 2.5 and 0.0 < a_vmin <= 2.5 and 0.0 < a_vmax <= 2.5 and a_vmin <= a_vmax):
                 telemetry_valid = False
                 break
-            prev_hb = int(hb)
+            if not (0.0 <= b_load <= 500.0 and 0.0 <= a_load <= 500.0):
+                telemetry_valid = False
+                break
+            parsed_steps.append((a_vmin, a_vmax, a_load))
 
         if not telemetry_valid:
             has_inconclusive = True
@@ -141,23 +186,22 @@ def evaluate_cosim_policies(
                     "scenario": scenario,
                     "severity": "critical",
                     "status": "inconclusive",
-                    "message": f"Missing, stale, or non-finite telemetry detected in scenario '{scenario}'.",
+                    "message": f"Missing, stale, out-of-range, or non-finite telemetry detected in scenario '{scenario}'.",
                     "remedy_text": "Inspect PLC scan heartbeat and Modbus input/output acknowledgement.",
                 }
             )
             continue
 
         initial_step = trace[0]
-        final_step = trace[-1]
         vm_min_initial = float(initial_step["before"]["vm_pu_min"])
         loading_initial = float(initial_step["before"]["line_loading_max_pct"])
         initial_stressed = (vm_min_initial < 0.94) or (loading_initial > 85.0)
 
-        vm_min_final = float(final_step["after"]["vm_pu_min"])
-        vm_max_final = float(final_step["after"]["vm_pu_max"])
-        loading_final = float(final_step["after"]["line_loading_max_pct"])
+        vm_min_observed = min(s[0] for s in parsed_steps)
+        vm_max_observed = max(s[1] for s in parsed_steps)
+        loading_max_observed = max(s[2] for s in parsed_steps)
 
-        if vm_min_final < 0.94 or vm_max_final > 1.06:
+        if vm_min_observed < 0.94 or vm_max_observed > 1.06:
             has_rejected = True
             findings.append(
                 {
@@ -166,20 +210,20 @@ def evaluate_cosim_policies(
                     "severity": "critical",
                     "status": "failed",
                     "observed": {
-                        "vm_pu_min": vm_min_final,
-                        "vm_pu_max": vm_max_final,
+                        "vm_pu_min": vm_min_observed,
+                        "vm_pu_max": vm_max_observed,
                         "initial_stress_observed": initial_stressed,
                     },
                     "expected": {"vm_pu_min_gte": 0.94, "vm_pu_max_lte": 1.06},
                     "message": (
-                        f"Scenario '{scenario}' post-control voltage [{vm_min_final}, {vm_max_final}] pu "
+                        f"Scenario '{scenario}' post-control voltage [{vm_min_observed}, {vm_max_observed}] pu "
                         f"violates [0.94, 1.06] pu envelope (initial_stress={initial_stressed})."
                     ),
                     "remedy_text": "Review undervoltage load-shedding or overvoltage PV curtailment thresholds.",
                 }
             )
 
-        if loading_final > 85.0:
+        if loading_max_observed > 85.0:
             has_rejected = True
             findings.append(
                 {
@@ -188,12 +232,12 @@ def evaluate_cosim_policies(
                     "severity": "critical",
                     "status": "failed",
                     "observed": {
-                        "line_loading_max_pct": loading_final,
+                        "line_loading_max_pct": loading_max_observed,
                         "initial_stress_observed": initial_stressed,
                     },
                     "expected": {"line_loading_max_pct_lte": 85.0},
                     "message": (
-                        f"Scenario '{scenario}' post-control max line loading {loading_final}% "
+                        f"Scenario '{scenario}' post-control max line loading {loading_max_observed}% "
                         f"exceeds 85.0% (initial_stress={initial_stressed})."
                     ),
                     "remedy_text": "Lower thermal overload trigger threshold or increase supervisory shed allocation.",

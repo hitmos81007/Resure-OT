@@ -67,10 +67,22 @@ export function AuthLanding({
     }
 
     setLoading(true);
+    localStorage.setItem(
+      "resure_pending_onboarding",
+      JSON.stringify({
+        full_name: fullName,
+        designation,
+        industry_sector: industrySector,
+        org_name: orgName || slug,
+        org_slug: slug,
+        org_mode: orgMode,
+      })
+    );
     const { data, error: err } = await supabase.auth.signUp({
       email,
       password,
       options: {
+        emailRedirectTo: window.location.origin,
         data: {
           full_name: fullName,
           designation,
@@ -110,9 +122,11 @@ export function AuthLanding({
         return;
       }
       if (orgMode === "join") {
+        localStorage.removeItem("resure_pending_onboarding");
         setNotice("Access request submitted to organization administrator. Sign in once approved.");
         return;
       }
+      localStorage.removeItem("resure_pending_onboarding");
       onAuthenticated();
       return;
     }

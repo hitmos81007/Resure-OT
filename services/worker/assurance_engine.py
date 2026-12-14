@@ -407,6 +407,32 @@ def _finalize_signed_report(
     signing_service: SigningService,
 ) -> dict[str, Any]:
     meta = get_model_metadata(SUPPORTED_SIMBENCH_CODE)
+    scenario_metrics: list[dict[str, Any]] = []
+    for r in cosim_results:
+        steps_out = []
+        for st in r.get("trace") or []:
+            bef = st.get("before") or {}
+            aft = st.get("after") or {}
+            pout = st.get("plc_outputs_logical") or {}
+            steps_out.append(
+                {
+                    "step": st.get("step"),
+                    "vm_pu_min_before": bef.get("vm_pu_min"),
+                    "vm_pu_min_after": aft.get("vm_pu_min"),
+                    "vm_pu_max_after": aft.get("vm_pu_max"),
+                    "line_loading_max_pct_after": aft.get("line_loading_max_pct"),
+                    "action_code": pout.get("SupervisoryActionCode"),
+                }
+            )
+        scenario_metrics.append(
+            {
+                "scenario": r.get("scenario"),
+                "cosim_status": r.get("cosim_status"),
+                "error": r.get("error"),
+                "steps": steps_out,
+            }
+        )
+
     report_payload = {
         "schema_version": "1.0",
         "run_id": run_id,
@@ -422,6 +448,7 @@ def _finalize_signed_report(
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "stages": stages,
         "findings": findings,
+        "scenario_metrics": scenario_metrics,
         "trace_hashes": [r.get("trace_hash") for r in cosim_results if r.get("trace_hash")],
         "deterministic_numerical_hashes": [
             r.get("deterministic_numerical_hash") for r in cosim_results if r.get("deterministic_numerical_hash")

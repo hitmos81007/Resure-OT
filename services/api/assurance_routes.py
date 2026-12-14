@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api/v1", tags=["assurance"])
 class ValidationRunRequest(BaseModel):
     asset_id: str
     artifact_id: str
-    scenarios: list[str] = Field(default_factory=lambda: list(REQUIRED_SCENARIOS))
+    scenarios: list[str] = Field(default_factory=lambda: list(REQUIRED_SCENARIOS), min_length=1, max_length=10)
 
 
 class HumanRecoveryDecisionRequest(BaseModel):
@@ -47,6 +47,13 @@ async def create_assurance_run(
     member: AuthenticatedMember = Depends(require_member({"engineer", "reviewer", "approver", "admin"})),
 ) -> dict[str, Any]:
     from services.api.main import signing_service
+
+    unsupported = [s for s in req.scenarios if s not in REQUIRED_SCENARIOS]
+    if unsupported:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported scenario identifier(s): {unsupported}. Supported: {list(REQUIRED_SCENARIOS)}",
+        )
 
     settings = get_settings()
     store = get_supabase_store()
@@ -344,6 +351,102 @@ def onboarding_register_org(
         return res
     except SupabaseStoreError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/model/topology")
+async def get_benchmark_topology(
+    member: AuthenticatedMember = Depends(require_member()),
+) -> dict[str, Any]:
+    from services.api.model_engine import solve_benchmark_model
+
+    res = await asyncio.to_thread(solve_benchmark_model, scenario="baseline", load_scale_pct=100.0, sgen_scale_pct=100.0)
+    return {
+        "model_id": res.get("model_id"),
+        "model_fingerprint": res.get("model_fingerprint"),
+        "buses": res.get("buses", []),
+        "lines": res.get("lines", []),
+    }
+
+
+@router.get("/onboarding/status")
+def onboarding_status(
+    claims: dict[str, Any] = Depends(get_current_user_claims),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    return store.get_onboarding_status(str(claims["sub"]))
+
+
+class AccessRequestDecisionBody(BaseModel):
+    decision: str = Field(..., pattern="^(approved|rejected)$")
+    assigned_role: str = Field(default="engineer", pattern="^(engineer|reviewer|approver)$")
+    rationale: str = Field(..., min_length=3, max_length=500)
+
+
+class InviteMemberBody(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+    role: str = Field(..., pattern="^(engineer|reviewer|approver)$")
+
+
+@router.get("/admin/access-requests")
+def admin_list_access_requests(
+    member: AuthenticatedMember = Depends(require_member({"admin"})),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    return {"requests": store.list_org_access_requests(member.org_id)}
+
+
+@router.post("/admin/access-requests/{request_id}/decision")
+def admin_decide_access_request(
+    request_id: str,
+    req: AccessRequestDecisionBody,
+    member: AuthenticatedMember = Depends(require_member({"admin"})),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    try:
+        res = store.review_org_access_request(
+            org_id=member.org_id,
+            request_id=request_id,
+            reviewer_id=member.user_id,
+            decision=req.decision,
+            assigned_role=req.assigned_role,
+            rationale=req.rationale.strip(),
+        )
+    except SupabaseStoreError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    store.append_audit_event(
+        org_id=member.org_id,
+        actor_id=member.user_id,
+        action="org_access_request_reviewed",
+        resource_type="org_access_request",
+        resource_id=request_id,
+        outcome=req.decision,
+        metadata={"assigned_role": req.assigned_role if req.decision == "approved" else None},
+    )
+    return res
+
+
+@router.post("/admin/members/invite", status_code=201)
+def admin_invite_member(
+    req: InviteMemberBody,
+    member: AuthenticatedMember = Depends(require_member({"admin"})),
+) -> dict[str, Any]:
+    store = get_supabase_store()
+    try:
+        res = store.invite_org_member(member.org_id, req.email.strip(), req.role)
+    except SupabaseStoreError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    store.append_audit_event(
+        org_id=member.org_id,
+        actor_id=member.user_id,
+        action="org_member_invited",
+        resource_type="membership",
+        resource_id=str(res["membership"]["id"]),
+        outcome="success",
+        metadata={"role": req.role},
+    )
+    return res
 
 
 @router.post("/onboarding/request-access", status_code=201)

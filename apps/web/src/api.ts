@@ -268,4 +268,15 @@ export const api = {
     }),
   getTestbedStatus: (signal?: AbortSignal) =>
     fetchJson<TestbedStatus>("/api/v1/testbed/status", { signal, timeoutMs: 15000 }),
+  verifyReport: (
+    payload: { report_payload: Record<string, unknown>; signature_b64: string; key_id: string },
+    signal?: AbortSignal
+  ) =>
+    fetchJson<{ decision: string; signature_valid?: boolean; message: string }>("/api/v1/verify/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 15000,
+    }),
 };

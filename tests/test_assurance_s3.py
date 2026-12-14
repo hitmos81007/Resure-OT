@@ -346,3 +346,77 @@ async def test_s4_overview_runs_and_onboarding_endpoints() -> None:
             )
             assert r_onb.status_code == 201
             assert r_onb.json()["organization"]["name"] == "Grid Lab"
+
+
+def test_s5_policy_engine_adversarial_telemetry_and_transient_violations() -> None:
+    # 1. Both InputSeq and AckSeq missing -> INCONCLUSIVE
+    both_missing = _all_ok_scenarios()
+    both_missing[0]["trace"][0]["plc_inputs"] = {}
+    both_missing[0]["trace"][0]["plc_outputs_logical"] = {"SupervisoryActionCode": 0}
+    assert evaluate_cosim_policies(both_missing).decision == "INCONCLUSIVE"
+
+    # 2. Malformed non-numeric telemetry string -> INCONCLUSIVE (no ValueError)
+    bad_str = _all_ok_scenarios()
+    bad_str[0]["trace"][1]["after"]["vm_pu_max"] = "corrupt"
+    assert evaluate_cosim_policies(bad_str).decision == "INCONCLUSIVE"
+
+    # 3. Incomplete 1-step trace -> INCONCLUSIVE
+    short_trace = _all_ok_scenarios()
+    short_trace[0]["trace"] = short_trace[0]["trace"][:1]
+    assert evaluate_cosim_policies(short_trace).decision == "INCONCLUSIVE"
+
+    # 4. Transient post-control excursion on step 1 even if final step recovers -> REJECTED
+    transient = _all_ok_scenarios()
+    transient[0]["trace"][1]["after"]["vm_pu_max"] = 1.09
+    r_trans = evaluate_cosim_policies(transient)
+    assert r_trans.decision == "REJECTED"
+    assert any(f["check_id"] == "POL-VOLT-01" for f in r_trans.findings)
+
+
+@pytest.mark.asyncio
+async def test_s5_admin_access_control_and_scenario_validation() -> None:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        mock_store = MagicMock()
+        mock_store.get_active_membership.return_value = {"org_id": "org-1", "user_id": "u-eng", "role": "engineer", "status": "active"}
+
+        with patch.object(api_auth, "verify_supabase_jwt", return_value={"sub": "u-eng", "email": "eng@lab.local"}), patch(
+            "services.api.supabase_store.get_supabase_store", return_value=mock_store
+        ), patch("services.api.assurance_routes.get_supabase_store", return_value=mock_store):
+            # Non-admin blocked from admin endpoints -> 403
+            r_403 = await client.get("/api/v1/admin/access-requests", headers={"Authorization": "Bearer valid"})
+            assert r_403.status_code == 403
+
+            # Unsupported scenario identifier rejected -> 422
+            r_422 = await client.post(
+                "/api/v1/runs",
+                headers={"Authorization": "Bearer valid"},
+                json={"asset_id": "a1", "artifact_id": "art1", "scenarios": ["normal_profile", "arbitrary_evil_scenario"]},
+            )
+            assert r_422.status_code == 422
+
+        # Admin can list, review access requests, and invite members
+        mock_store.get_active_membership.return_value = {"org_id": "org-1", "user_id": "u-adm", "role": "admin", "status": "active"}
+        mock_store.list_org_access_requests.return_value = [{"id": "req-1", "status": "pending"}]
+        mock_store.review_org_access_request.return_value = {"request": {"id": "req-1", "status": "approved"}}
+        mock_store.invite_org_member.return_value = {"membership": {"id": "mem-2", "role": "approver"}, "email": "app@lab.local", "invited_via_email": False}
+
+        with patch.object(api_auth, "verify_supabase_jwt", return_value={"sub": "u-adm", "email": "adm@lab.local"}), patch(
+            "services.api.supabase_store.get_supabase_store", return_value=mock_store
+        ), patch("services.api.assurance_routes.get_supabase_store", return_value=mock_store):
+            r_list = await client.get("/api/v1/admin/access-requests", headers={"Authorization": "Bearer valid"})
+            assert r_list.status_code == 200
+            assert len(r_list.json()["requests"]) == 1
+
+            r_dec = await client.post(
+                "/api/v1/admin/access-requests/req-1/decision",
+                headers={"Authorization": "Bearer valid"},
+                json={"decision": "approved", "assigned_role": "engineer", "rationale": "Verified lab identity"},
+            )
+            assert r_dec.status_code == 200
+
+            r_inv = await client.post(
+                "/api/v1/admin/members/invite",
+                headers={"Authorization": "Bearer valid"},
+                json={"email": "app@lab.local", "role": "approver"},
+            )
+            assert r_inv.status_code == 201

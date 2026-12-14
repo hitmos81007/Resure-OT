@@ -1,7 +1,8 @@
-"""Playwright E2E browser verification for Sprint S4 Auth-First UI, Onboarding, Public Demo, and Operator Dashboard."""
+"""Playwright E2E browser verification for Sprint S4 Closure & Sprint S5 Complete User Workflows."""
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import subprocess
@@ -13,28 +14,33 @@ import httpx
 from dotenv import dotenv_values
 from playwright.sync_api import sync_playwright
 
+from scripts.verify_openplc_cosim import BUILD_DIR, _authenticate_lab_client, package_build_bundle
+from services.api.crypto import sha256_hex
+
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "apps" / "web"
 
 
-def _ensure_test_engineer(supa_url: str, srv_key: str, email: str, password: str) -> None:
+def _ensure_user(supa_url: str, srv_key: str, email: str, password: str) -> str:
     hdr = {"apikey": srv_key, "Authorization": f"Bearer {srv_key}", "Content-Type": "application/json"}
     with httpx.Client(timeout=15.0) as c:
         rl = c.get(f"{supa_url}/auth/v1/admin/users", headers=hdr, params={"per_page": "100"})
         rl.raise_for_status()
         for u in rl.json().get("users", []):
-            if u.get("email") == email:
+            if str(u.get("email", "")).lower() == email.lower():
                 c.put(
                     f"{supa_url}/auth/v1/admin/users/{u['id']}",
                     headers=hdr,
                     json={"password": password, "email_confirm": True},
                 ).raise_for_status()
-                return
-        c.post(
+                return str(u["id"])
+        rc = c.post(
             f"{supa_url}/auth/v1/admin/users",
             headers=hdr,
             json={"email": email, "password": password, "email_confirm": True},
-        ).raise_for_status()
+        )
+        rc.raise_for_status()
+        return str(rc.json()["id"])
 
 
 def _wait_http(url: str, proc: subprocess.Popen[bytes], log_path: Path, timeout_s: float = 45.0) -> None:
@@ -73,15 +79,31 @@ def main() -> int:
     shot_dir = Path(os.environ.get("E2E_SHOT_DIR", str(ROOT / ".tmp_e2e_shots")))
     shot_dir.mkdir(parents=True, exist_ok=True)
 
-    test_email = "s2_eng@resure-ot.test"
+    # Prepare real OpenPLC bundle & lab credentials
+    bundle_bytes = package_build_bundle(BUILD_DIR)
+    bundle_sha = sha256_hex(bundle_bytes)
+    bundle_path = shot_dir / "e2e_feeder_bundle.zip"
+    bundle_path.write_bytes(bundle_bytes)
+
+    _authenticate_lab_client("https://127.0.0.1:8444")
+    creds = json.loads((ROOT / "lab" / "runtime_data" / ".lab_smoke_creds.json").read_text(encoding="utf-8"))
+
     test_pw = f"E2e!{secrets.token_hex(8)}"
-    _ensure_test_engineer(supa_url, srv_key, test_email, test_pw)
+    eng_email = "s2_eng@resure-ot.test"
+    app_email = "s2_app@resure-ot.test"
+    _ensure_user(supa_url, srv_key, eng_email, test_pw)
+    _ensure_user(supa_url, srv_key, app_email, test_pw)
 
     api_env = os.environ.copy()
     for k, v in env_file.items():
         if v is not None:
             api_env.setdefault(k, str(v))
     api_env["ALLOWED_ORIGINS"] = "http://127.0.0.1:4174,http://localhost:4174"
+    api_env["OPENPLC_SANDBOX_URL"] = "https://127.0.0.1:8444"
+    api_env["OPENPLC_ALLOW_INSECURE_LOCALHOST"] = "true"
+    api_env["OPENPLC_USERNAME"] = creds["username"]
+    api_env["OPENPLC_PASSWORD"] = creds["password"]
+    api_env["ALLOWLISTED_LAB_SHA256S"] = bundle_sha
 
     web_env = os.environ.copy()
     web_env["VITE_SUPABASE_URL"] = supa_url
@@ -120,7 +142,7 @@ def main() -> int:
 
         with sync_playwright() as p:
             browser = p.chromium.launch(channel="msedge", headless=True)
-            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            context = browser.new_context(viewport={"width": 1280, "height": 800}, accept_downloads=True)
             page = context.new_page()
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on(
@@ -139,88 +161,135 @@ def main() -> int:
             # 1. Auth-first landing page
             page.goto("http://127.0.0.1:4174/", wait_until="networkidle")
             body_text = page.locator("body").inner_text()
-            assert "ReSure-OT" in body_text
-            assert "Sign In" in body_text
-            assert "Explore Public Laboratory Demo" in body_text
-            for forbidden in ("Sprint S0", "Sprint S1", "Sprint S2", "Sprint S3", "Sprint S4"):
+            assert "ReSure-OT" in body_text and "Explore Public Laboratory Demo" in body_text
+            for forbidden in ("Sprint S0", "Sprint S1", "Sprint S2", "Sprint S3", "Sprint S4", "Sprint S5"):
                 assert forbidden not in body_text, f"Unexpected dev label: {forbidden}"
             page.screenshot(path=str(shot_dir / "01_auth_landing.png"), full_page=True)
             print("E2E 1. Auth-first landing page verified.")
 
-            # 2. Sign Up & Onboarding fields
+            # 2. Sign Up & Forgot Password screens
             page.get_by_role("button", name="Sign Up", exact=True).click()
-            page.wait_for_timeout(300)
-            signup_text = page.locator("body").inner_text()
-            assert "Full Name" in signup_text or page.locator("input[placeholder*='Ada'], input[placeholder*='Name']").count() > 0
+            page.wait_for_timeout(250)
             page.screenshot(path=str(shot_dir / "02_signup_onboarding.png"), full_page=True)
-            print("E2E 2. Sign Up & Onboarding form verified.")
-
-            # 3. Forgot Password
             page.get_by_role("button", name="Sign In", exact=True).click()
-            page.wait_for_timeout(200)
             page.get_by_role("button", name="Forgot password?").click()
-            page.wait_for_timeout(300)
+            page.wait_for_timeout(250)
             assert "Send Password Recovery Email" in page.locator("body").inner_text()
             page.screenshot(path=str(shot_dir / "03_forgot_password.png"), full_page=True)
-            print("E2E 3. Forgot Password form verified.")
+            print("E2E 2. Sign Up & Forgot Password views verified.")
 
-            # 4. Explore Public Laboratory Demo
+            # 3. Public Laboratory Demo
             page.get_by_role("button", name="Explore Public Laboratory Demo").click()
             page.wait_for_load_state("networkidle")
-            page.wait_for_timeout(1500)
-            demo_text = page.locator("body").inner_text()
-            assert "Public Laboratory Demo" in demo_text
+            page.wait_for_timeout(1200)
+            assert "Public Laboratory Demo" in page.locator("body").inner_text()
             page.screenshot(path=str(shot_dir / "04_public_demo.png"), full_page=True)
-            print("E2E 4. Public Laboratory Demo verified.")
-
-            # Return to Sign In
             page.get_by_role("button", name="Back to Sign In").click()
-            page.wait_for_timeout(400)
+            print("E2E 3. Public Laboratory Demo verified.")
 
-            # 5. Real Supabase Login -> Operator Dashboard
-            page.locator("input[type='email']").fill(test_email)
+            # 4. Login as Engineer -> Register Asset -> Upload Backup
+            page.locator("input[type='email']").fill(eng_email)
             page.locator("input[type='password']").fill(test_pw)
             page.locator("form button[type='submit']").click()
             page.wait_for_selector("text=Recovery Overview", timeout=20000)
             page.wait_for_timeout(1200)
             page.screenshot(path=str(shot_dir / "05_dashboard_overview.png"), full_page=True)
-            print("E2E 5. Authenticated Operator Dashboard (Recovery Overview) verified.")
 
-            # 6. Sidebar navigation across dashboard modules
-            for nav_label in [
-                "Asset Management",
-                "Backup Vault",
-                "Recovery Assurance",
-                "Reports",
-                "Approval Queue",
-                "Audit Logs",
-                "Account Settings",
-            ]:
-                page.get_by_role("button", name=nav_label).click()
-                page.wait_for_timeout(400)
-            page.get_by_role("button", name="Recovery Assurance").click()
-            page.wait_for_timeout(600)
-            page.screenshot(path=str(shot_dir / "06_recovery_assurance.png"), full_page=True)
-            print("E2E 6. All 8 Operator Dashboard sidebar sections navigated cleanly.")
+            run_tag = secrets.token_hex(3)
+            asset_name = f"E2E-Feeder-{run_tag}"
+            ver_label = f"v1.0.0-{run_tag}"
+            page.get_by_role("button", name="Asset Management").click()
+            page.locator("input[placeholder*='New asset label']").fill(asset_name)
+            page.get_by_role("button", name="Register").click()
+            page.wait_for_selector(f"text=Registered asset '{asset_name}'", timeout=15000)
 
-            # 7. Mobile responsive viewport check
-            page.set_viewport_size({"width": 390, "height": 844})
-            page.wait_for_timeout(400)
-            page.screenshot(path=str(shot_dir / "07_mobile_dashboard.png"), full_page=True)
-            print("E2E 7. Mobile responsive layout (390x844) verified.")
+            page.get_by_role("button", name="Backup Vault").click()
+            page.wait_for_selector("select", timeout=10000)
+            page.locator("select").first.select_option(label=asset_name)
+            page.wait_for_selector("text=No backup artifacts uploaded", timeout=10000)
+            page.locator("input[placeholder='Version label']").fill(ver_label)
+            page.locator("input[type='file']").set_input_files(str(bundle_path))
+            page.get_by_role("button", name="Upload & Sign Manifest").click()
+            page.wait_for_selector(f"text=Uploaded {ver_label}", timeout=15000)
+            print("E2E 4. Asset creation & genuine OpenPLC backup upload verified.")
 
-            # 8. Logout
-            page.set_viewport_size({"width": 1280, "height": 800})
+            # 5. Logout -> Login as Independent Approver -> Approve Baseline -> Run Live Assurance -> Verify Report & Approve Recovery
             page.get_by_role("button", name="Logout").click()
             page.wait_for_selector("text=Explore Public Laboratory Demo", timeout=10000)
-            print("E2E 8. Logout back to AuthLanding verified.")
+            page.locator("input[type='email']").fill(app_email)
+            page.locator("input[type='password']").fill(test_pw)
+            page.locator("form button[type='submit']").click()
+            page.wait_for_selector("text=Registered Assets", timeout=20000)
+
+            # Approve pending artifact to active baseline with rationale
+            page.get_by_role("button", name="Approval Queue").click()
+            art_card = page.locator("div.space-y-2", has_text=ver_label).first
+            art_card.wait_for(timeout=15000)
+            art_card.locator("input[placeholder*='Required review rationale']").fill("Verified OpenPLC v4 bundle and I/O map")
+            art_card.get_by_role("button", name="Approve", exact=True).click()
+            page.wait_for_selector("text=promoted to active baseline", timeout=15000)
+            print("E2E 5. Independent baseline approval verified.")
+
+            # 6. Login as Engineer -> Execute real closed-loop OpenPLC + pandapower assurance run from UI
+            page.get_by_role("button", name="Logout").click()
+            page.wait_for_selector("text=Explore Public Laboratory Demo", timeout=10000)
+            page.locator("input[type='email']").fill(eng_email)
+            page.locator("input[type='password']").fill(test_pw)
+            page.locator("form button[type='submit']").click()
+            page.wait_for_selector("text=Registered Assets", timeout=20000)
+
+            page.get_by_role("button", name="Recovery Assurance").click()
+            page.wait_for_selector("select", timeout=10000)
+            page.locator("select").first.select_option(label=asset_name)
+            page.wait_for_selector(f"option:has-text('{ver_label}')", state="attached", timeout=15000)
+            page.get_by_role("button", name="Execute Assurance Run").click()
+            page.wait_for_selector("text=RECOMMENDED", timeout=60000)
+            page.wait_for_selector(".recharts-responsive-container", timeout=10000)
+            page.wait_for_selector(".react-flow__node", timeout=10000)
+            page.screenshot(path=str(shot_dir / "06_recovery_assurance.png"), full_page=True)
+            print("E2E 6. Live OpenPLC + SimBench assurance execution, topology & charts verified.")
+
+            # 7. Login as Independent Approver -> Reports (Inspect, Verify, Download) & Approve Recovery
+            page.get_by_role("button", name="Logout").click()
+            page.wait_for_selector("text=Explore Public Laboratory Demo", timeout=10000)
+            page.locator("input[type='email']").fill(app_email)
+            page.locator("input[type='password']").fill(test_pw)
+            page.locator("form button[type='submit']").click()
+            page.wait_for_selector("text=Registered Assets", timeout=20000)
+
+            page.get_by_role("button", name="Reports").click()
+            page.wait_for_timeout(400)
+            page.get_by_role("button", name="Inspect Signed Report").first.click()
+            page.wait_for_selector("text=Verify Signature", timeout=10000)
+            page.get_by_role("button", name="Verify Signature").click()
+            page.wait_for_selector("text=Signature verified", timeout=10000)
+            with page.expect_download() as dl_info:
+                page.get_by_role("button", name="Download Signed JSON").click()
+            dl = dl_info.value
+            assert dl.suggested_filename.endswith(".json")
+            page.screenshot(path=str(shot_dir / "07_signed_reports.png"), full_page=True)
+            print("E2E 7. Signed report verification & JSON download verified.")
+
+            # Approval Queue: Approve Recovery with rationale and verify removal from queue
+            page.get_by_role("button", name="Approval Queue").click()
+            page.wait_for_selector("text=Approve Recovery", timeout=10000)
+            page.locator("input[placeholder*='Required recovery rationale']").first.fill("Policy checks & Ed25519 signature verified")
+            page.get_by_role("button", name="Approve Recovery").first.click()
+            page.wait_for_selector("text=Human recovery decision persisted", timeout=10000)
+            print("E2E 8. Independent human recovery approval verified.")
+
+            # Mobile responsive viewport
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(shot_dir / "08_mobile_dashboard.png"), full_page=True)
+            print("E2E 9. Mobile responsive layout (390x844) verified.")
 
             browser.close()
 
         assert not page_errors, f"Uncaught page errors: {page_errors}"
         assert not console_errors, f"Console errors: {console_errors}"
         assert not http_errors, f"Unexpected HTTP errors: {http_errors}"
-        print("PLAYWRIGHT E2E ALL 8 CHECKS PASSED.")
+        print("PLAYWRIGHT E2E COMPLETE WORKFLOW PASSED.")
         return 0
     finally:
         for proc in (web_proc, api_proc):

@@ -2,7 +2,10 @@ import React, { useEffect, useState } from "react";
 import { Session } from "@supabase/supabase-js";
 import {
   Activity,
+  AlertTriangle,
+  CheckCircle2,
   CheckSquare,
+  Clock,
   Cpu,
   Download,
   FileText,
@@ -13,12 +16,25 @@ import {
   Menu,
   Play,
   Plus,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Upload,
+  UserPlus,
   X,
+  XCircle,
 } from "lucide-react";
-import { API_BASE_URL, ModelInfo, api } from "./api";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { API_BASE_URL, BusResult, LineResult, ModelInfo, api } from "./api";
 import { NetworkTopology } from "./NetworkTopology";
 import { supabase } from "./supabaseClient";
 
@@ -37,6 +53,31 @@ interface MemberProfile {
   email: string | null;
   org_id: string;
   role: string;
+}
+
+interface OnboardingStatus {
+  has_membership: boolean;
+  membership: MemberProfile | null;
+  profile: { full_name?: string; designation?: string; industry_sector?: string } | null;
+  access_requests: Array<{
+    id: string;
+    org_id: string;
+    status: string;
+    requested_role: string;
+    assigned_role?: string | null;
+    review_rationale?: string | null;
+    created_at: string;
+    organization?: { id: string; name: string; slug: string };
+  }>;
+}
+
+interface AdminAccessRequest {
+  id: string;
+  user_id: string;
+  status: string;
+  requested_role: string;
+  created_at: string;
+  profile?: { full_name?: string; designation?: string; industry_sector?: string };
 }
 
 interface OverviewData {
@@ -82,6 +123,20 @@ interface BaselineRecord {
   approved_at: string;
 }
 
+interface ScenarioMetric {
+  scenario: string;
+  cosim_status: string;
+  error?: string | null;
+  steps?: Array<{
+    step: number;
+    vm_pu_min_before?: number;
+    vm_pu_min_after?: number;
+    vm_pu_max_after?: number;
+    line_loading_max_pct_after?: number;
+    action_code?: number;
+  }>;
+}
+
 interface RunRecord {
   id: string;
   asset_id: string;
@@ -96,6 +151,15 @@ interface RunRecord {
   recovery_decision?: { decision: string; rationale: string; created_at: string } | null;
 }
 
+interface ReportRecord {
+  id?: string;
+  run_id: string;
+  report_hash: string;
+  report_json: Record<string, unknown> & { scenario_metrics?: ScenarioMetric[] };
+  signature: string;
+  key_id: string;
+}
+
 interface AuditEvent {
   id: string;
   action: string;
@@ -103,6 +167,84 @@ interface AuditEvent {
   resource_id: string;
   outcome: string;
   created_at: string;
+}
+
+function DecisionBadge({ decision }: { decision: string }) {
+  if (decision === "RECOMMENDED") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-[#54D9BB]/40 bg-[#54D9BB]/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#54D9BB]">
+        <CheckCircle2 className="h-3.5 w-3.5" /> RECOMMENDED
+      </span>
+    );
+  }
+  if (decision === "REJECTED") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-[#FF7777]/40 bg-[#FF7777]/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#FF7777]">
+        <XCircle className="h-3.5 w-3.5" /> REJECTED
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-[#E8B35A]/40 bg-[#E8B35A]/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#E8B35A]">
+      <AlertTriangle className="h-3.5 w-3.5" /> {decision || "INCONCLUSIVE"}
+    </span>
+  );
+}
+
+function ScenarioCharts({ metrics }: { metrics: ScenarioMetric[] }) {
+  if (!metrics.length) return null;
+  const chartData = metrics.map((m) => {
+    const steps = m.steps || [];
+    const last = steps[steps.length - 1];
+    return {
+      scenario: m.scenario.replace(/_/g, " "),
+      vmMin: last?.vm_pu_min_after ?? 0,
+      vmMax: last?.vm_pu_max_after ?? 0,
+      loadingPct: last?.line_loading_max_pct_after ?? 0,
+      actionCode: last?.action_code ?? 0,
+    };
+  });
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="rounded border border-[#263547] bg-[#0B111B] p-3">
+        <div className="mb-2 text-xs font-medium text-[#94A3B8]">
+          Post-Control Bus Voltage Envelope (pu) — Policy [0.94, 1.06]
+        </div>
+        <div className="h-48">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#263547" />
+              <XAxis dataKey="scenario" tick={{ fill: "#94A3B8", fontSize: 10 }} />
+              <YAxis domain={[0.85, 1.12]} tick={{ fill: "#94A3B8", fontSize: 10 }} />
+              <Tooltip contentStyle={{ backgroundColor: "#141F2E", borderColor: "#263547", fontSize: 11 }} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="vmMin" name="Min V (pu)" fill="#54D9BB" />
+              <Bar dataKey="vmMax" name="Max V (pu)" fill="#E8B35A" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+      <div className="rounded border border-[#263547] bg-[#0B111B] p-3">
+        <div className="mb-2 text-xs font-medium text-[#94A3B8]">
+          Max Line Loading (%) &amp; PLC Action Code — Threshold 85%
+        </div>
+        <div className="h-48">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#263547" />
+              <XAxis dataKey="scenario" tick={{ fill: "#94A3B8", fontSize: 10 }} />
+              <YAxis tick={{ fill: "#94A3B8", fontSize: 10 }} />
+              <Tooltip contentStyle={{ backgroundColor: "#141F2E", borderColor: "#263547", fontSize: 11 }} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="loadingPct" name="Line Loading (%)" fill="#54D9BB" />
+              <Bar dataKey="actionCode" name="PLC Action Code" fill="#FF7777" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 async function authedFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {
@@ -131,6 +273,7 @@ export function Dashboard({ session }: { session: Session }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [member, setMember] = useState<MemberProfile | null>(null);
+  const [onboardingStatus, setOnboardingStatus] = useState<OnboardingStatus | null>(null);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [assets, setAssets] = useState<AssetRecord[]>([]);
@@ -144,6 +287,7 @@ export function Dashboard({ session }: { session: Session }) {
   });
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [modelInfo, setModelInfo] = useState<ModelInfo | null>(null);
+  const [topology, setTopology] = useState<{ buses: BusResult[]; lines: LineResult[] }>({ buses: [], lines: [] });
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -164,27 +308,93 @@ export function Dashboard({ session }: { session: Session }) {
     decision: string;
     stages: Array<{ stage: string; status: string }>;
     findings: Array<{ check_id: string; severity: string; message: string; remedy_text?: string }>;
-    cosim_results?: Array<{
-      scenario: string;
-      cosim_status: string;
-      trace?: Array<{ step: number; after?: { vm_pu_min?: number; vm_pu_max?: number; line_loading_max_pct?: number } }>;
-    }>;
-    report_payload: Record<string, unknown>;
+    cosim_results?: ScenarioMetric[];
+    report_payload: Record<string, unknown> & { scenario_metrics?: ScenarioMetric[] };
     report_hash: string;
     signature_b64: string;
     key_id: string;
   } | null>(null);
   const [runningAssurance, setRunningAssurance] = useState(false);
-  const [selectedReportDetail, setSelectedReportDetail] = useState<{ run: RunRecord; report: Record<string, unknown> } | null>(null);
+  const [selectedReportDetail, setSelectedReportDetail] = useState<{ run: RunRecord; report: ReportRecord } | null>(null);
+  const [reportVerifyResult, setReportVerifyResult] = useState<{ valid: boolean; message: string } | null>(null);
 
-  // Onboarding fallback form if user confirmed email without org
+  // Approval rationale per item
+  const [rationaleMap, setRationaleMap] = useState<Record<string, string>>({});
+
+  // Admin access request & invite state
+  const [adminRequests, setAdminRequests] = useState<AdminAccessRequest[]>([]);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<"engineer" | "reviewer" | "approver">("engineer");
+  const [reqRoleMap, setReqRoleMap] = useState<Record<string, "engineer" | "reviewer" | "approver">>({});
+
+  // Onboarding fallback form
+  const [onboardMode, setOnboardMode] = useState<"create" | "join">("create");
   const [onboardOrgName, setOnboardOrgName] = useState("");
+  const [onboardOrgSlug, setOnboardOrgSlug] = useState("");
   const [onboardLoading, setOnboardLoading] = useState(false);
 
   async function loadAll(assetIdOverride?: string) {
     setLoading(true);
     setError(null);
     try {
+      const obStatus = await authedFetch<OnboardingStatus>("/api/v1/onboarding/status", token);
+      setOnboardingStatus(obStatus);
+
+      if (!obStatus.has_membership) {
+        // Attempt auto-completion of preserved signup intent once if no access request exists yet
+        const savedRaw = localStorage.getItem("resure_pending_onboarding");
+        if (savedRaw && obStatus.access_requests.length === 0) {
+          try {
+            const saved = JSON.parse(savedRaw) as {
+              full_name?: string;
+              designation?: string;
+              industry_sector?: string;
+              org_name?: string;
+              org_slug?: string;
+              org_mode?: "create" | "join";
+            };
+            if (saved.org_slug) {
+              const ep = saved.org_mode === "join" ? "/api/v1/onboarding/request-access" : "/api/v1/onboarding/register-org";
+              const body =
+                saved.org_mode === "join"
+                  ? {
+                      full_name: saved.full_name || "Operator",
+                      designation: saved.designation || "OT Engineer",
+                      industry_sector: saved.industry_sector || "Power Distribution",
+                      org_slug: saved.org_slug,
+                    }
+                  : {
+                      full_name: saved.full_name || "Operator",
+                      designation: saved.designation || "OT Engineer",
+                      industry_sector: saved.industry_sector || "Power Distribution",
+                      org_name: saved.org_name || saved.org_slug,
+                      org_slug: saved.org_slug,
+                    };
+              await authedFetch(ep, token, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              });
+              localStorage.removeItem("resure_pending_onboarding");
+              const refreshed = await authedFetch<OnboardingStatus>("/api/v1/onboarding/status", token);
+              setOnboardingStatus(refreshed);
+              if (!refreshed.has_membership) {
+                setNeedsOnboarding(true);
+                setLoading(false);
+                return;
+              }
+            }
+          } catch {
+            // Fall through to interactive onboarding screen
+          }
+        } else {
+          setNeedsOnboarding(true);
+          setLoading(false);
+          return;
+        }
+      }
+
+      localStorage.removeItem("resure_pending_onboarding");
       const me = await authedFetch<MemberProfile>("/api/v1/auth/me", token);
       setMember(me);
       setNeedsOnboarding(false);
@@ -200,7 +410,7 @@ export function Dashboard({ session }: { session: Session }) {
       setRuns(runsRes.runs);
       setQueue(qRes);
 
-      const activeAsset = assetIdOverride || selectedAssetId || asRes.assets[0]?.id || "";
+      const activeAsset = assetIdOverride !== undefined ? assetIdOverride : selectedAssetId || asRes.assets[0]?.id || "";
       setSelectedAssetId(activeAsset);
       if (activeAsset) {
         const [artRes, baseRes] = await Promise.all([
@@ -209,26 +419,30 @@ export function Dashboard({ session }: { session: Session }) {
         ]);
         setArtifacts(artRes.artifacts);
         setBaselines(baseRes.baselines);
-        if (!selectedArtifactId && artRes.artifacts[0]) {
-          setSelectedArtifactId(artRes.artifacts[0].id);
+        if (assetIdOverride !== undefined || !artRes.artifacts.some((a) => a.id === selectedArtifactId)) {
+          setSelectedArtifactId(artRes.artifacts[0]?.id ?? "");
+          setCompareResult(null);
         }
       } else {
         setArtifacts([]);
         setBaselines([]);
+        setSelectedArtifactId("");
       }
 
       if (["reviewer", "approver", "admin"].includes(me.role)) {
         const aud = await authedFetch<{ events: AuditEvent[] }>("/api/v1/audit?limit=40", token);
         setAuditEvents(aud.events);
       }
-      api.getModels().then((m) => setModelInfo(m.models[0] ?? null)).catch(() => null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to load workspace.";
-      if (msg.includes("no active organization membership")) {
-        setNeedsOnboarding(true);
-      } else {
-        setError(msg);
+      if (me.role === "admin") {
+        const reqs = await authedFetch<{ requests: AdminAccessRequest[] }>("/api/v1/admin/access-requests", token);
+        setAdminRequests(reqs.requests);
       }
+      api.getModels().then((m) => setModelInfo(m.models[0] ?? null)).catch(() => null);
+      authedFetch<{ buses: BusResult[]; lines: LineResult[] }>("/api/v1/model/topology", token)
+        .then((t) => setTopology({ buses: t.buses || [], lines: t.lines || [] }))
+        .catch(() => null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load workspace.");
     } finally {
       setLoading(false);
     }
@@ -240,23 +454,36 @@ export function Dashboard({ session }: { session: Session }) {
 
   async function handleCompleteOnboarding(e: React.FormEvent) {
     e.preventDefault();
-    const slug = onboardOrgName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const slug = (onboardOrgSlug || onboardOrgName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     if (!slug) return;
     setOnboardLoading(true);
     setError(null);
     try {
       const meta = (session.user.user_metadata || {}) as Record<string, string>;
-      await authedFetch("/api/v1/onboarding/register-org", token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          full_name: meta.full_name || session.user.email || "Operator",
-          designation: meta.designation || "OT Engineer",
-          industry_sector: meta.industry_sector || "Power Distribution",
-          org_name: onboardOrgName.trim(),
-          org_slug: slug,
-        }),
-      });
+      if (onboardMode === "create") {
+        await authedFetch("/api/v1/onboarding/register-org", token, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            full_name: meta.full_name || session.user.email || "Operator",
+            designation: meta.designation || "OT Engineer",
+            industry_sector: meta.industry_sector || "Power Distribution",
+            org_name: onboardOrgName.trim() || slug,
+            org_slug: slug,
+          }),
+        });
+      } else {
+        await authedFetch("/api/v1/onboarding/request-access", token, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            full_name: meta.full_name || session.user.email || "Operator",
+            designation: meta.designation || "OT Engineer",
+            industry_sector: meta.industry_sector || "Power Distribution",
+            org_slug: slug,
+          }),
+        });
+      }
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Onboarding failed.");
@@ -302,6 +529,25 @@ export function Dashboard({ session }: { session: Session }) {
       await loadAll(selectedAssetId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed.");
+    }
+  }
+
+  async function handleDownloadArtifact(artifactId: string, version: string) {
+    setError(null);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/v1/artifacts/${artifactId}/download`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) throw new Error(`Download failed (HTTP ${resp.status})`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${version || artifactId}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Artifact download failed.");
     }
   }
 
@@ -354,13 +600,18 @@ export function Dashboard({ session }: { session: Session }) {
   }
 
   async function handleApproveArtifact(artifactId: string, action: "approved" | "rejected", promote: boolean) {
+    const rationale = (rationaleMap[artifactId] || "").trim();
+    if (rationale.length < 3) {
+      setError("Enter a meaningful engineering rationale (at least 3 characters) before submitting.");
+      return;
+    }
     setError(null);
     setNotice(null);
     try {
       await authedFetch(`/api/v1/artifacts/${artifactId}/approve`, token, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, rationale: `${action} by ${member?.role}`, promote_baseline: promote }),
+        body: JSON.stringify({ action, rationale, promote_baseline: promote }),
       });
       setNotice(`Artifact ${action}${promote ? " and promoted to active baseline" : ""}.`);
       await loadAll(selectedAssetId);
@@ -370,13 +621,18 @@ export function Dashboard({ session }: { session: Session }) {
   }
 
   async function handleRecoveryDecision(runId: string, dec: "approved_for_reviewed_recovery" | "declined") {
+    const rationale = (rationaleMap[runId] || "").trim();
+    if (rationale.length < 3) {
+      setError("Enter a meaningful recovery decision rationale (at least 3 characters) before submitting.");
+      return;
+    }
     setError(null);
     setNotice(null);
     try {
       const res = await authedFetch<{ note: string }>(`/api/v1/runs/${runId}/decision`, token, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ human_decision: dec, rationale: `${dec} via operator dashboard` }),
+        body: JSON.stringify({ human_decision: dec, rationale }),
       });
       setNotice(res.note);
       await loadAll(selectedAssetId);
@@ -387,11 +643,88 @@ export function Dashboard({ session }: { session: Session }) {
 
   async function handleViewReport(runId: string) {
     setError(null);
+    setReportVerifyResult(null);
     try {
-      const detail = await authedFetch<{ run: RunRecord; report: Record<string, unknown> }>(`/api/v1/runs/${runId}`, token);
+      const detail = await authedFetch<{ run: RunRecord; report: ReportRecord }>(`/api/v1/runs/${runId}`, token);
       setSelectedReportDetail(detail);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load report.");
+    }
+  }
+
+  function handleDownloadSignedReport(report: ReportRecord) {
+    const bundle = {
+      report_payload: report.report_json,
+      report_hash: report.report_hash,
+      signature_b64: report.signature,
+      key_id: report.key_id,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `resure-ot-report-${report.run_id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleVerifySignedReport(report: ReportRecord) {
+    setError(null);
+    try {
+      const res = await api.verifyReport({
+        report_payload: report.report_json,
+        signature_b64: report.signature,
+        key_id: report.key_id,
+      });
+      setReportVerifyResult({
+        valid: res.signature_valid ?? res.decision === "PASS_DEFINED_CHECKS",
+        message: res.message,
+      });
+    } catch (err) {
+      setReportVerifyResult({ valid: false, message: err instanceof Error ? err.message : "Verification failed." });
+    }
+  }
+
+  async function handleReviewAccessRequest(requestId: string, decision: "approved" | "rejected") {
+    const rationale = (rationaleMap[requestId] || "").trim();
+    if (rationale.length < 3) {
+      setError("Provide a review rationale (at least 3 characters) for access request decisions.");
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      await authedFetch(`/api/v1/admin/access-requests/${requestId}/decision`, token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision,
+          assigned_role: reqRoleMap[requestId] || "engineer",
+          rationale,
+        }),
+      });
+      setNotice(`Access request ${decision}.`);
+      await loadAll(selectedAssetId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Access request review failed.");
+    }
+  }
+
+  async function handleInviteMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inviteEmail.trim()) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await authedFetch<{ email: string; invited_via_email: boolean }>("/api/v1/admin/members/invite", token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
+      });
+      setInviteEmail("");
+      setNotice(`Provisioned ${inviteRole} access for ${res.email}${res.invited_via_email ? " (invitation email sent)" : ""}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Member invitation failed.");
     }
   }
 
@@ -402,47 +735,130 @@ export function Dashboard({ session }: { session: Session }) {
     { key: "assurance", label: "Recovery Assurance", icon: <Activity className="h-4 w-4" /> },
     { key: "reports", label: "Reports", icon: <FileText className="h-4 w-4" /> },
     { key: "approvals", label: "Approval Queue", icon: <CheckSquare className="h-4 w-4" /> },
-    { key: "audit", label: "Audit Logs", icon: <History className="h-4 w-4" /> },
+    ...(member && ["reviewer", "approver", "admin"].includes(member.role)
+      ? [{ key: "audit" as NavKey, label: "Audit Logs", icon: <History className="h-4 w-4" /> }]
+      : []),
     { key: "settings", label: "Account Settings", icon: <Settings className="h-4 w-4" /> },
   ];
 
   if (needsOnboarding) {
+    const latestReq = onboardingStatus?.access_requests?.[0];
     return (
-      <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0] flex items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-xl border border-[#263547] bg-[#141F2E] p-6 space-y-4">
-          <h2 className="text-lg font-semibold">Complete Organization Onboarding</h2>
-          <p className="text-xs text-[#94A3B8]">
-            Create your private laboratory organization to activate your ReSure-OT workspace.
-          </p>
-          {error && <div className="text-xs text-[#FF7777]">{error}</div>}
-          <form onSubmit={(e) => void handleCompleteOnboarding(e)} className="space-y-3">
-            <input
-              type="text"
-              required
-              value={onboardOrgName}
-              onChange={(e) => setOnboardOrgName(e.target.value)}
-              placeholder="Organization Name"
-              className="w-full rounded border border-[#263547] bg-[#0B111B] px-3 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              disabled={onboardLoading}
-              className="w-full rounded-md bg-[#54D9BB] py-2 text-xs font-semibold text-[#0B111B]"
-            >
-              {onboardLoading ? "Creating..." : "Create Private Organization"}
-            </button>
+      <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0] flex flex-col">
+        <div className="border-b border-[#263547] bg-[#141F2E] px-4 py-1.5 text-center text-[11px] text-[#94A3B8]">
+          Controlled benchmark lab — not connected to a production grid.
+        </div>
+        <div className="flex-1 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl border border-[#263547] bg-[#141F2E] p-6 space-y-4 shadow-xl">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-[#54D9BB]" />
+              <span className="font-semibold">ReSure-OT Organization Onboarding</span>
+            </div>
+
+            {latestReq?.status === "pending" && (
+              <div className="rounded-lg border border-[#E8B35A]/40 bg-[#E8B35A]/10 p-4 space-y-2 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-[#E8B35A]">
+                  <Clock className="h-4 w-4" /> Pending Organization Access
+                </div>
+                <p className="text-[#E2E8F0]">
+                  Your access request for{" "}
+                  <span className="font-mono font-semibold">
+                    {latestReq.organization?.name || latestReq.organization?.slug || latestReq.org_id}
+                  </span>{" "}
+                  is awaiting administrator approval.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void loadAll()}
+                  className="inline-flex items-center gap-1.5 rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5 text-xs text-[#54D9BB]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Check Approval Status
+                </button>
+              </div>
+            )}
+
+            {latestReq?.status === "rejected" && (
+              <div className="rounded-lg border border-[#FF7777]/40 bg-[#FF7777]/10 p-4 space-y-1 text-xs">
+                <div className="font-semibold text-[#FF7777]">Organization Access Request Declined</div>
+                <p className="text-[#94A3B8]">
+                  Rationale: {latestReq.review_rationale || "Declined by organization administrator."}
+                </p>
+              </div>
+            )}
+
+            {(!latestReq || latestReq.status === "rejected") && (
+              <form onSubmit={(e) => void handleCompleteOnboarding(e)} className="space-y-3">
+                <div className="flex gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setOnboardMode("create")}
+                    className={`flex-1 rounded border py-1.5 ${
+                      onboardMode === "create" ? "border-[#54D9BB] bg-[#54D9BB]/10 text-[#54D9BB]" : "border-[#263547] text-[#94A3B8]"
+                    }`}
+                  >
+                    Create Private Org
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOnboardMode("join")}
+                    className={`flex-1 rounded border py-1.5 ${
+                      onboardMode === "join" ? "border-[#54D9BB] bg-[#54D9BB]/10 text-[#54D9BB]" : "border-[#263547] text-[#94A3B8]"
+                    }`}
+                  >
+                    Request Org Access
+                  </button>
+                </div>
+                {error && <div className="text-xs text-[#FF7777]">{error}</div>}
+                {onboardMode === "create" ? (
+                  <input
+                    type="text"
+                    required
+                    value={onboardOrgName}
+                    onChange={(e) => setOnboardOrgName(e.target.value)}
+                    placeholder="Private Laboratory Organization Name"
+                    className="w-full rounded border border-[#263547] bg-[#0B111B] px-3 py-2 text-sm"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    value={onboardOrgSlug}
+                    onChange={(e) => setOnboardOrgSlug(e.target.value)}
+                    placeholder="Existing Organization Slug (e.g. resure-lab-a)"
+                    className="w-full rounded border border-[#263547] bg-[#0B111B] px-3 py-2 text-sm"
+                  />
+                )}
+                <button
+                  type="submit"
+                  disabled={onboardLoading}
+                  className="w-full rounded-md bg-[#54D9BB] py-2 text-xs font-semibold text-[#0B111B]"
+                >
+                  {onboardLoading
+                    ? "Submitting..."
+                    : onboardMode === "create"
+                    ? "Create Private Organization"
+                    : "Submit Access Request"}
+                </button>
+              </form>
+            )}
+
             <button
               type="button"
               onClick={() => void supabase?.auth.signOut()}
-              className="w-full text-xs text-[#94A3B8]"
+              className="w-full text-center text-xs text-[#94A3B8] hover:text-[#E2E8F0]"
             >
               Sign Out
             </button>
-          </form>
+          </div>
         </div>
       </div>
     );
   }
+
+  const activeChartMetrics: ScenarioMetric[] =
+    (liveRunResult?.cosim_results as ScenarioMetric[] | undefined) ||
+    liveRunResult?.report_payload?.scenario_metrics ||
+    [];
 
   return (
     <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0] flex flex-col">
@@ -547,7 +963,7 @@ export function Dashboard({ session }: { session: Session }) {
                     overview.recent_runs.map((r) => (
                       <div key={r.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
                         <span className="font-mono">{r.id}</span>
-                        <span className="font-mono text-[#54D9BB]">{r.decision}</span>
+                        <DecisionBadge decision={r.decision} />
                       </div>
                     ))
                   )}
@@ -573,24 +989,28 @@ export function Dashboard({ session }: { session: Session }) {
                   </form>
                 )}
                 <div className="space-y-2">
-                  {assets.map((a) => (
-                    <div key={a.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                      <div>
-                        <div className="font-semibold">{a.label}</div>
-                        <div className="font-mono text-[11px] text-[#94A3B8]">{a.adapter_type} · {a.runtime_version}</div>
+                  {assets.length === 0 ? (
+                    <p className="text-xs text-[#94A3B8]">No industrial assets registered yet.</p>
+                  ) : (
+                    assets.map((a) => (
+                      <div key={a.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                        <div>
+                          <div className="font-semibold">{a.label}</div>
+                          <div className="font-mono text-[11px] text-[#94A3B8]">{a.adapter_type} · {a.runtime_version}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedAssetId(a.id);
+                            void loadAll(a.id);
+                          }}
+                          className="rounded border border-[#263547] px-2.5 py-1 text-[11px] text-[#54D9BB]"
+                        >
+                          {selectedAssetId === a.id ? "Selected" : "Select"}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedAssetId(a.id);
-                          void loadAll(a.id);
-                        }}
-                        className="rounded border border-[#263547] px-2.5 py-1 text-[11px] text-[#54D9BB]"
-                      >
-                        {selectedAssetId === a.id ? "Selected" : "Select"}
-                      </button>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               </div>
             )}
@@ -635,21 +1055,39 @@ export function Dashboard({ session }: { session: Session }) {
 
                 <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
                   <h3 className="text-sm font-semibold">Backup Version History</h3>
-                  {artifacts.map((art) => (
-                    <div key={art.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                      <div>
-                        <div className="font-semibold">{art.version_label} · <span className="font-mono text-[#E8B35A]">{art.state}</span></div>
-                        <div className="font-mono text-[11px] text-[#94A3B8]">sha256: {art.sha256}</div>
+                  {artifacts.length === 0 ? (
+                    <p className="text-xs text-[#94A3B8]">No backup artifacts uploaded for the selected asset.</p>
+                  ) : (
+                    artifacts.map((art) => (
+                      <div key={art.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                        <div>
+                          <div className="font-semibold">
+                            {art.version_label} · <span className="font-mono text-[#E8B35A]">{art.state}</span> ·{" "}
+                            <span className="font-mono text-[11px] text-[#94A3B8]">
+                              {art.inspection_json?.completeness_status || "UNINSPECTED"}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[11px] text-[#94A3B8]">sha256: {art.sha256}</div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadArtifact(art.id, art.version_label)}
+                            className="inline-flex items-center gap-1 rounded border border-[#263547] px-2.5 py-1 text-[#E2E8F0]"
+                          >
+                            <Download className="h-3 w-3" /> Download
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCompareWithBaseline(art.id)}
+                            className="rounded border border-[#263547] px-2.5 py-1 text-[#54D9BB]"
+                          >
+                            Compare Baseline
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleCompareWithBaseline(art.id)}
-                        className="rounded border border-[#263547] px-2.5 py-1 text-[#54D9BB]"
-                      >
-                        Compare Baseline
-                      </button>
-                    </div>
-                  ))}
+                    ))
+                  )}
                   {compareResult && (
                     <div className="rounded border border-[#263547] bg-[#0B111B] p-3 font-mono text-[11px] text-[#94A3B8]">
                       <div>I/O Changes: {compareResult.semantic_io_changes.length}</div>
@@ -681,6 +1119,7 @@ export function Dashboard({ session }: { session: Session }) {
                     onChange={(e) => setSelectedArtifactId(e.target.value)}
                     className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5"
                   >
+                    {artifacts.length === 0 && <option value="">No backups for asset</option>}
                     {artifacts.map((a) => (
                       <option key={a.id} value={a.id}>{a.version_label} ({a.state})</option>
                     ))}
@@ -697,10 +1136,10 @@ export function Dashboard({ session }: { session: Session }) {
                 </div>
 
                 {liveRunResult && (
-                  <div className="space-y-3 rounded border border-[#263547] bg-[#0B111B] p-4">
-                    <div className="flex items-center justify-between">
+                  <div className="space-y-4 rounded border border-[#263547] bg-[#0B111B] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-xs text-[#94A3B8]">run_id: {liveRunResult.run_id}</span>
-                      <span className="font-mono text-sm font-bold text-[#54D9BB]">{liveRunResult.decision}</span>
+                      <DecisionBadge decision={liveRunResult.decision} />
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {liveRunResult.stages.map((s) => (
@@ -709,45 +1148,94 @@ export function Dashboard({ session }: { session: Session }) {
                         </span>
                       ))}
                     </div>
+                    <ScenarioCharts metrics={activeChartMetrics} />
                     {liveRunResult.findings.map((f, idx) => (
-                      <div key={idx} className="rounded border border-[#E8B35A]/30 p-2 text-xs text-[#E8B35A]">
-                        <span className="font-mono font-semibold">{f.check_id}:</span> {f.message}
+                      <div key={idx} className="rounded border border-[#E8B35A]/30 bg-[#141F2E] p-3 text-xs space-y-1">
+                        <div className="text-[#E8B35A]">
+                          <span className="font-mono font-semibold">{f.check_id}:</span> {f.message}
+                        </div>
+                        {f.remedy_text && <div className="text-[#94A3B8]">Recommendation: {f.remedy_text}</div>}
                       </div>
                     ))}
                   </div>
                 )}
 
                 {modelInfo && (
-                  <div className="text-xs text-[#94A3B8]">
-                    Benchmark Grid: <span className="font-mono text-[#E2E8F0]">{modelInfo.model_id}</span> ({modelInfo.buses} buses, {modelInfo.lines} lines)
-                    <NetworkTopology buses={[]} lines={[]} />
+                  <div className="space-y-2 text-xs text-[#94A3B8]">
+                    <div>
+                      Benchmark Grid: <span className="font-mono text-[#E2E8F0]">{modelInfo.model_id}</span> ({modelInfo.buses} buses, {modelInfo.lines} lines)
+                    </div>
+                    <NetworkTopology buses={topology.buses} lines={topology.lines} />
                   </div>
                 )}
               </div>
             )}
 
             {!loading && nav === "reports" && (
-              <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
+              <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
                 <h3 className="text-sm font-semibold">Signed Assurance Reports</h3>
-                {runs.map((r) => (
-                  <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                    <div>
-                      <div className="font-mono">{r.id}</div>
-                      <div className="text-[11px] text-[#94A3B8]">Decision: {r.decision} · Policy: {r.policy_version}</div>
+                {runs.length === 0 ? (
+                  <p className="text-xs text-[#94A3B8]">No assurance reports available yet.</p>
+                ) : (
+                  runs.map((r) => (
+                    <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                      <div>
+                        <div className="font-mono">{r.id}</div>
+                        <div className="mt-1 flex items-center gap-2 text-[11px] text-[#94A3B8]">
+                          <DecisionBadge decision={r.decision} />
+                          <span>Policy: {r.policy_version}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleViewReport(r.id)}
+                        className="inline-flex items-center gap-1 rounded border border-[#263547] px-2.5 py-1 text-[#54D9BB]"
+                      >
+                        <FileText className="h-3.5 w-3.5" /> Inspect Signed Report
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleViewReport(r.id)}
-                      className="inline-flex items-center gap-1 rounded border border-[#263547] px-2.5 py-1 text-[#54D9BB]"
-                    >
-                      <Download className="h-3.5 w-3.5" /> Inspect Signed Report
-                    </button>
-                  </div>
-                ))}
+                  ))
+                )}
+
                 {selectedReportDetail && (
-                  <pre className="max-h-64 overflow-auto rounded border border-[#263547] bg-[#0B111B] p-3 font-mono text-[11px]">
-                    {JSON.stringify(selectedReportDetail.report, null, 2)}
-                  </pre>
+                  <div className="space-y-3 rounded border border-[#263547] bg-[#0B111B] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-mono text-xs">
+                        Report Hash: <span className="text-[#54D9BB]">{selectedReportDetail.report.report_hash}</span>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleVerifySignedReport(selectedReportDetail.report)}
+                          className="inline-flex items-center gap-1 rounded border border-[#54D9BB]/40 bg-[#54D9BB]/10 px-3 py-1 text-xs font-medium text-[#54D9BB]"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" /> Verify Signature
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSignedReport(selectedReportDetail.report)}
+                          className="inline-flex items-center gap-1 rounded bg-[#54D9BB] px-3 py-1 text-xs font-semibold text-[#0B111B]"
+                        >
+                          <Download className="h-3.5 w-3.5" /> Download Signed JSON
+                        </button>
+                      </div>
+                    </div>
+                    {reportVerifyResult && (
+                      <div
+                        className={`rounded border p-2.5 text-xs ${
+                          reportVerifyResult.valid
+                            ? "border-[#54D9BB]/40 bg-[#54D9BB]/10 text-[#54D9BB]"
+                            : "border-[#FF7777]/40 bg-[#FF7777]/10 text-[#FF7777]"
+                        }`}
+                      >
+                        {reportVerifyResult.message}
+                      </div>
+                    )}
+                    <ScenarioCharts metrics={selectedReportDetail.report.report_json?.scenario_metrics || []} />
+                    <pre className="max-h-64 overflow-auto rounded border border-[#263547] bg-[#141F2E] p-3 font-mono text-[11px]">
+                      {JSON.stringify(selectedReportDetail.report, null, 2)}
+                    </pre>
+                  </div>
                 )}
               </div>
             )}
@@ -760,25 +1248,36 @@ export function Dashboard({ session }: { session: Session }) {
                     <p className="text-xs text-[#94A3B8]">No artifacts awaiting review.</p>
                   ) : (
                     queue.pending_artifacts.map((art) => (
-                      <div key={art.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                        <span>{art.version_label} ({art.sha256.slice(0, 12)}...)</span>
+                      <div key={art.id} className="space-y-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>{art.version_label} ({art.sha256.slice(0, 12)}...)</span>
+                          {["reviewer", "approver", "admin"].includes(member?.role || "") && (
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleApproveArtifact(art.id, "approved", ["approver", "admin"].includes(member?.role || ""))}
+                                className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleApproveArtifact(art.id, "rejected", false)}
+                                className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          )}
+                        </div>
                         {["reviewer", "approver", "admin"].includes(member?.role || "") && (
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void handleApproveArtifact(art.id, "approved", ["approver", "admin"].includes(member?.role || ""))}
-                              className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
-                            >
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleApproveArtifact(art.id, "rejected", false)}
-                              className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
-                            >
-                              Reject
-                            </button>
-                          </div>
+                          <input
+                            type="text"
+                            value={rationaleMap[art.id] || ""}
+                            onChange={(e) => setRationaleMap({ ...rationaleMap, [art.id]: e.target.value })}
+                            placeholder="Required review rationale (e.g. Verified ST & I/O contract matches feeder baseline)"
+                            className="w-full rounded border border-[#263547] bg-[#141F2E] px-2.5 py-1.5 text-xs"
+                          />
                         )}
                       </div>
                     ))
@@ -791,25 +1290,36 @@ export function Dashboard({ session }: { session: Session }) {
                     <p className="text-xs text-[#94A3B8]">No recovery runs awaiting decision.</p>
                   ) : (
                     queue.pending_recovery_runs.map((r) => (
-                      <div key={r.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                        <span className="font-mono">{r.id}</span>
+                      <div key={r.id} className="space-y-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono">{r.id}</span>
+                          {["approver", "admin"].includes(member?.role || "") && (
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleRecoveryDecision(r.id, "approved_for_reviewed_recovery")}
+                                className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
+                              >
+                                Approve Recovery
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRecoveryDecision(r.id, "declined")}
+                                className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
+                              >
+                                Decline
+                              </button>
+                            </div>
+                          )}
+                        </div>
                         {["approver", "admin"].includes(member?.role || "") && (
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void handleRecoveryDecision(r.id, "approved_for_reviewed_recovery")}
-                              className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
-                            >
-                              Approve Recovery
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleRecoveryDecision(r.id, "declined")}
-                              className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
-                            >
-                              Decline
-                            </button>
-                          </div>
+                          <input
+                            type="text"
+                            value={rationaleMap[r.id] || ""}
+                            onChange={(e) => setRationaleMap({ ...rationaleMap, [r.id]: e.target.value })}
+                            placeholder="Required recovery rationale (e.g. Policy envelope & signed report verified)"
+                            className="w-full rounded border border-[#263547] bg-[#141F2E] px-2.5 py-1.5 text-xs"
+                          />
                         )}
                       </div>
                     ))
@@ -831,11 +1341,105 @@ export function Dashboard({ session }: { session: Session }) {
             )}
 
             {!loading && nav === "settings" && (
-              <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3 text-xs">
-                <h3 className="text-sm font-semibold">Account Settings</h3>
-                <div>Email: <span className="font-mono">{member?.email}</span></div>
-                <div>Organization ID: <span className="font-mono">{member?.org_id}</span></div>
-                <div>Assigned Role: <span className="font-mono text-[#54D9BB]">{member?.role}</span></div>
+              <div className="space-y-5">
+                <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3 text-xs">
+                  <h3 className="text-sm font-semibold">Account Settings</h3>
+                  <div>Email: <span className="font-mono">{member?.email}</span></div>
+                  <div>Organization ID: <span className="font-mono">{member?.org_id}</span></div>
+                  <div>Assigned Role: <span className="font-mono text-[#54D9BB]">{member?.role}</span></div>
+                </div>
+
+                {member?.role === "admin" && (
+                  <>
+                    <form onSubmit={(e) => void handleInviteMember(e)} className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3 text-xs">
+                      <h3 className="text-sm font-semibold flex items-center gap-2">
+                        <UserPlus className="h-4 w-4 text-[#54D9BB]" /> Invite Authorized Engineer, Reviewer, or Approver
+                      </h3>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <input
+                          type="email"
+                          required
+                          value={inviteEmail}
+                          onChange={(e) => setInviteEmail(e.target.value)}
+                          placeholder="colleague@utility-lab.org"
+                          className="rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5"
+                        />
+                        <select
+                          value={inviteRole}
+                          onChange={(e) => setInviteRole(e.target.value as "engineer" | "reviewer" | "approver")}
+                          className="rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5"
+                        >
+                          <option value="engineer">Engineer</option>
+                          <option value="reviewer">Reviewer</option>
+                          <option value="approver">Approver</option>
+                        </select>
+                        <button type="submit" className="rounded bg-[#54D9BB] px-4 py-1.5 font-semibold text-[#0B111B]">
+                          Invite Member
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3 text-xs">
+                      <h3 className="text-sm font-semibold">Organization Access Requests</h3>
+                      {adminRequests.length === 0 ? (
+                        <p className="text-[#94A3B8]">No access requests submitted for this organization.</p>
+                      ) : (
+                        adminRequests.map((req) => (
+                          <div key={req.id} className="space-y-2 rounded border border-[#263547] bg-[#0B111B] p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-semibold">{req.profile?.full_name || req.user_id}</span> ·{" "}
+                                <span className="text-[#94A3B8]">{req.profile?.designation || "Operator"}</span> ·{" "}
+                                <span className="font-mono text-[#E8B35A]">{req.status}</span>
+                              </div>
+                              {req.status === "pending" && (
+                                <div className="flex items-center gap-2">
+                                  <select
+                                    value={reqRoleMap[req.id] || "engineer"}
+                                    onChange={(e) =>
+                                      setReqRoleMap({
+                                        ...reqRoleMap,
+                                        [req.id]: e.target.value as "engineer" | "reviewer" | "approver",
+                                      })
+                                    }
+                                    className="rounded border border-[#263547] bg-[#141F2E] px-2 py-1"
+                                  >
+                                    <option value="engineer">engineer</option>
+                                    <option value="reviewer">reviewer</option>
+                                    <option value="approver">approver</option>
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleReviewAccessRequest(req.id, "approved")}
+                                    className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleReviewAccessRequest(req.id, "rejected")}
+                                    className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            {req.status === "pending" && (
+                              <input
+                                type="text"
+                                value={rationaleMap[req.id] || ""}
+                                onChange={(e) => setRationaleMap({ ...rationaleMap, [req.id]: e.target.value })}
+                                placeholder="Access review rationale"
+                                className="w-full rounded border border-[#263547] bg-[#141F2E] px-2.5 py-1"
+                              />
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </main>
