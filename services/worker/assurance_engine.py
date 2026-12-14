@@ -1,18 +1,28 @@
-"""Unified Sprint S3 Recovery Assurance Engine: integrity -> completeness -> compare -> OpenPLC+pandapower -> policy -> signed report."""
+"""Unified Sprint S3 Recovery Assurance Engine: integrity -> completeness -> baseline -> OpenPLC+pandapower -> policy -> signed report."""
 
 from __future__ import annotations
 
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from services.api.crypto import SigningService, canonical_json_bytes, constant_time_hex_equal, is_valid_sha256_hex, sha256_hex
+from services.api.crypto import (
+    SigningService,
+    canonical_json_bytes,
+    constant_time_hex_equal,
+    is_valid_sha256_hex,
+    sha256_hex,
+)
 from services.api.model_engine import SUPPORTED_SIMBENCH_CODE, get_model_metadata
 from services.api.vault_inspector import compare_openplc_bundles, inspect_openplc_v4_bundle
 from services.ot_bridge.cosim import run_closed_loop_cosim
 from services.ot_bridge.modbus_client import OpenPLCModbusClient
 from services.ot_bridge.openplc_client import OpenPLCRuntimeClient
-from services.worker.policy_engine import POLICY_VERSION, evaluate_cosim_policies
+from services.worker.policy_engine import POLICY_VERSION, REQUIRED_SCENARIOS, evaluate_cosim_policies
+
+# Exclusive execution lock so concurrent runs never interfere with the shared OpenPLC sandbox
+_runtime_exec_lock = threading.Lock()
 
 
 def evaluate_recovery_candidate(
@@ -25,6 +35,9 @@ def evaluate_recovery_candidate(
     key_id: str,
     signing_service: SigningService,
     baseline_bytes: bytes | None = None,
+    baseline_verified: bool = True,
+    baseline_error: str | None = None,
+    allowlisted_sha256s: set[str] | None = None,
     openplc_client: OpenPLCRuntimeClient | None = None,
     modbus_client: OpenPLCModbusClient | None = None,
     scenarios: list[str] | None = None,
@@ -32,11 +45,13 @@ def evaluate_recovery_candidate(
 ) -> dict[str, Any]:
     """
     Execute the gated recovery assurance pipeline and emit a canonical Ed25519-signed report.
-    Mandatory prior gates (integrity, completeness) block downstream OpenPLC execution on failure.
+    - Mandatory prior gates (integrity, completeness, trusted baseline, allowlist) block OpenPLC execution.
+    - Never uses client-supplied scenario subsets to bypass REQUIRED_SCENARIOS.
     """
     run_id = str(uuid.uuid4())
     started_at = datetime.now(timezone.utc).isoformat()
-    scenarios_to_run = scenarios or ["normal_profile", "peak_profile"]
+    # Always enforce full required scenario coverage
+    scenarios_to_run = list(REQUIRED_SCENARIOS) if not scenarios else list(dict.fromkeys([*scenarios, *REQUIRED_SCENARIOS]))
     stages: list[dict[str, Any]] = []
     all_findings: list[dict[str, Any]] = []
 
@@ -52,7 +67,7 @@ def evaluate_recovery_candidate(
         context="resure-ot:artifact:v1",
     )
     sha_ok = is_valid_sha256_hex(expected_sha256) and constant_time_hex_equal(observed_sha256, expected_sha256)
-    asset_ok = (manifest_asset_id == asset_id)
+    asset_ok = manifest_asset_id == asset_id
 
     integrity_passed = sig_valid and sha_ok and asset_ok
     if not sig_valid:
@@ -101,8 +116,19 @@ def evaluate_recovery_candidate(
         }
     )
 
-    # Gate: Do NOT execute OpenPLC if integrity or completeness failed
-    if not integrity_passed or not comp_passed:
+    # Stage 2b: Trusted Baseline Verification
+    if not baseline_verified:
+        all_findings.append(
+            {
+                "check_id": "BASE-TRUST-01",
+                "severity": "critical",
+                "status": "failed",
+                "message": baseline_error or "Trusted active baseline verification failed.",
+            }
+        )
+
+    # Gate: Do NOT execute OpenPLC if integrity, completeness, or baseline trust failed
+    if not integrity_passed or not comp_passed or not baseline_verified:
         final_decision = "INCONCLUSIVE" if (integrity_passed and comp_status == "UNSUPPORTED") else "REJECTED"
         prd_equiv = "INCONCLUSIVE" if final_decision == "INCONCLUSIVE" else "REJECT"
         stages.append({"stage": "baseline_compare", "status": "skipped"})
@@ -123,7 +149,7 @@ def evaluate_recovery_candidate(
             signing_service=signing_service,
         )
 
-    # Stage 3: Baseline Comparison (if baseline provided)
+    # Stage 3: Baseline Comparison
     comparison = compare_openplc_bundles(baseline_bytes, candidate_bytes) if baseline_bytes else None
     stages.append(
         {
@@ -133,7 +159,40 @@ def evaluate_recovery_candidate(
         }
     )
 
-    # Stage 4: Isolated OpenPLC Execution + Modbus + pandapower Co-Simulation
+    # Gate: Allowlist check before any runtime execution (unallowlisted uploads stay inspection-only)
+    if allowlisted_sha256s is not None and observed_sha256 not in allowlisted_sha256s:
+        stages.append(
+            {
+                "stage": "openplc_execution_and_cosim",
+                "status": "failed",
+                "reason": "Artifact SHA-256 is not in the allowlisted laboratory artifact registry.",
+            }
+        )
+        stages.append({"stage": "policy_evaluation", "status": "skipped"})
+        all_findings.append(
+            {
+                "check_id": "EXEC-ALLOWLIST-01",
+                "severity": "critical",
+                "status": "failed",
+                "message": f"Artifact SHA-256 {observed_sha256} is not allowlisted for OpenPLC execution; inspection-only.",
+            }
+        )
+        return _finalize_signed_report(
+            run_id=run_id,
+            asset_id=asset_id,
+            artifact_id=artifact_id,
+            observed_sha256=observed_sha256,
+            decision="REJECTED",
+            prd_equivalent="REJECT",
+            stages=stages,
+            findings=all_findings,
+            cosim_results=[],
+            comparison=comparison,
+            started_at=started_at,
+            signing_service=signing_service,
+        )
+
+    # Stage 4: Isolated OpenPLC Execution + Modbus + pandapower Co-Simulation (serialized via _runtime_exec_lock)
     if openplc_client is None or modbus_client is None:
         stages.append(
             {
@@ -168,6 +227,33 @@ def evaluate_recovery_candidate(
         )
 
     cosim_results: list[dict[str, Any]] = []
+    acquired = _runtime_exec_lock.acquire(timeout=10.0)
+    if not acquired:
+        stages.append({"stage": "openplc_execution_and_cosim", "status": "inconclusive", "reason": "Runtime lock busy."})
+        stages.append({"stage": "policy_evaluation", "status": "skipped"})
+        all_findings.append(
+            {
+                "check_id": "EXEC-BUSY",
+                "severity": "critical",
+                "status": "inconclusive",
+                "message": "Shared OpenPLC sandbox runtime is busy with another run.",
+            }
+        )
+        return _finalize_signed_report(
+            run_id=run_id,
+            asset_id=asset_id,
+            artifact_id=artifact_id,
+            observed_sha256=observed_sha256,
+            decision="INCONCLUSIVE",
+            prd_equivalent="INCONCLUSIVE",
+            stages=stages,
+            findings=all_findings,
+            cosim_results=[],
+            comparison=comparison,
+            started_at=started_at,
+            signing_service=signing_service,
+        )
+
     try:
         try:
             openplc_client.stop_plc()
@@ -208,8 +294,26 @@ def evaluate_recovery_candidate(
                 signing_service=signing_service,
             )
 
-        openplc_client.start_plc()
+        import time as _time
+
         for sc in scenarios_to_run:
+            # Reset PLC state cleanly between scenarios and wait for RUNNING status
+            try:
+                openplc_client.stop_plc()
+                for _ in range(10):
+                    st = str(openplc_client.get_status().get("status", ""))
+                    if "STOPPED" in st or "EMPTY" in st:
+                        break
+                    _time.sleep(0.25)
+            except Exception:
+                pass
+            openplc_client.start_plc()
+            for _ in range(20):
+                st = str(openplc_client.get_status().get("status", ""))
+                if "RUNNING" in st:
+                    break
+                _time.sleep(0.25)
+            _time.sleep(0.5)
             load_scale = 120.0 if sc == "peak_profile" else 100.0
             sgen_scale = 20.0 if sc == "reduced_generation" else 100.0
             cosim_res = cosim_runner(
@@ -258,6 +362,7 @@ def evaluate_recovery_candidate(
             openplc_client.stop_plc()
         except Exception:
             pass
+        _runtime_exec_lock.release()
 
     # Stage 5: Independent Policy Evaluation
     pol_res = evaluate_cosim_policies(cosim_results)

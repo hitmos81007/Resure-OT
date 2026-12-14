@@ -107,6 +107,18 @@ class SigningService:
         raw = self._private_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
         return base64.b64encode(raw).decode("ascii")
 
+    def revoke_key(self, key_id: str) -> None:
+        """Mark a trusted key as revoked so subsequent verifications fail closed."""
+        entry = self._trusted_keys.get(key_id)
+        if entry is not None:
+            self._trusted_keys[key_id] = KeyRegistryEntry(
+                key_id=entry.key_id,
+                public_key_b64=entry.public_key_b64,
+                purpose=entry.purpose,
+                provenance=entry.provenance,
+                revoked=True,
+            )
+
     def get_trusted_keys(self) -> list[dict[str, Any]]:
         return [
             {

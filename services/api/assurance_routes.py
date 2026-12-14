@@ -1,8 +1,9 @@
-"""Sprint S3 Recovery Assurance API routes: policies, gated validation runs, and human decisions."""
+"""Sprint S3 Recovery Assurance API routes: policies, gated validation runs, DB persistence, and verified human decisions."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,11 +11,12 @@ from pydantic import BaseModel, Field
 
 from services.api.auth import AuthenticatedMember, require_member
 from services.api.config import get_settings
-from services.api.supabase_store import get_supabase_store
+from services.api.crypto import constant_time_hex_equal, sha256_hex
+from services.api.supabase_store import SupabaseStoreError, get_supabase_store
 from services.ot_bridge.modbus_client import OpenPLCModbusClient
-from services.ot_bridge.openplc_client import OpenPLCRuntimeClient
+from services.ot_bridge.openplc_client import OpenPLCBridgeError, OpenPLCRuntimeClient
 from services.worker.assurance_engine import evaluate_recovery_candidate
-from services.worker.policy_engine import POLICY_DEFINITIONS, POLICY_VERSION
+from services.worker.policy_engine import POLICY_DEFINITIONS, POLICY_VERSION, REQUIRED_SCENARIOS
 
 router = APIRouter(prefix="/api/v1", tags=["assurance"])
 
@@ -22,12 +24,10 @@ router = APIRouter(prefix="/api/v1", tags=["assurance"])
 class ValidationRunRequest(BaseModel):
     asset_id: str
     artifact_id: str
-    baseline_artifact_id: str | None = None
-    scenarios: list[str] = Field(default_factory=lambda: ["normal_profile", "peak_profile"])
+    scenarios: list[str] = Field(default_factory=lambda: list(REQUIRED_SCENARIOS))
 
 
 class HumanRecoveryDecisionRequest(BaseModel):
-    run_decision: str = Field(..., pattern="^(RECOMMENDED|REJECTED|INCONCLUSIVE)$")
     human_decision: str = Field(..., pattern="^(approved_for_reviewed_recovery|declined)$")
     rationale: str = Field(..., min_length=3, max_length=1000)
 
@@ -64,19 +64,52 @@ async def create_assurance_run(
         raise HTTPException(status_code=409, detail="Artifact manifest missing.")
 
     candidate_bytes = store.download_private_object(str(art["object_key"]))
-    baseline_bytes = None
-    if req.baseline_artifact_id:
-        base_art = store.get_artifact(member.org_id, req.baseline_artifact_id)
-        if base_art is None:
-            raise HTTPException(status_code=404, detail="Baseline artifact not found in organization.")
-        baseline_bytes = store.download_private_object(str(base_art["object_key"]))
 
-    # Only connect to OpenPLC if configured; otherwise Stage 4 honestly reports INCONCLUSIVE
+    # Resolve active approved baseline server-side (never trust client-supplied baseline)
+    baselines = store.list_baselines(member.org_id, asset_id=req.asset_id)
+    active_baseline = next((b for b in baselines if b.get("status") == "active"), None)
+
+    baseline_bytes: bytes | None = None
+    baseline_verified = False
+    baseline_error: str | None = None
+    if active_baseline is None:
+        baseline_error = "No active approved baseline exists for this asset."
+    else:
+        base_art = store.get_artifact(member.org_id, str(active_baseline["artifact_id"]))
+        base_man = store.get_manifest_for_artifact(member.org_id, str(active_baseline["artifact_id"]))
+        if base_art is None or base_man is None or base_art.get("state") != "approved":
+            baseline_error = "Active baseline artifact or manifest is missing or not in approved state."
+        else:
+            baseline_bytes = store.download_private_object(str(base_art["object_key"]))
+            sig_ok, sig_msg = signing_service.verify_canonical_manifest(
+                manifest=dict(base_man["manifest_json"]),
+                signature_b64=str(base_man["signature"]),
+                key_id=str(base_man["key_id"]),
+                context="resure-ot:artifact:v1",
+            )
+            hash_ok = constant_time_hex_equal(sha256_hex(baseline_bytes), str(base_art["sha256"]))
+            if sig_ok and hash_ok:
+                baseline_verified = True
+            else:
+                baseline_error = f"Trusted baseline verification failed ({sig_msg})."
+
+    allowlist: set[str] | None = None
+    if settings.allowlisted_lab_sha256s.strip():
+        allowlist = {h.strip().lower() for h in settings.allowlisted_lab_sha256s.split(",") if h.strip()}
+
     plc_client = None
     mb_client = None
     if settings.openplc_sandbox_url.strip():
-        plc_client = OpenPLCRuntimeClient(settings.openplc_sandbox_url.strip(), verify_ssl=False)
-        mb_client = OpenPLCModbusClient(host="127.0.0.1", port=503, mw_register_base=3)
+        try:
+            plc_client = OpenPLCRuntimeClient(
+                settings.openplc_sandbox_url.strip(),
+                ca_path=settings.openplc_ca_path,
+                verify_ssl=not settings.openplc_allow_insecure_localhost,
+            )
+            mb_client = OpenPLCModbusClient(host="127.0.0.1", port=503, mw_register_base=3)
+        except OpenPLCBridgeError:
+            plc_client = None
+            mb_client = None
 
     result = await asyncio.to_thread(
         evaluate_recovery_candidate,
@@ -88,19 +121,52 @@ async def create_assurance_run(
         key_id=str(man["key_id"]),
         signing_service=signing_service,
         baseline_bytes=baseline_bytes,
+        baseline_verified=baseline_verified,
+        baseline_error=baseline_error,
+        allowlisted_sha256s=allowlist,
         openplc_client=plc_client,
         modbus_client=mb_client,
         scenarios=req.scenarios,
     )
 
+    rep = result["report_payload"]
+    run_row = {
+        "id": result["run_id"],
+        "org_id": member.org_id,
+        "asset_id": req.asset_id,
+        "artifact_id": str(art["id"]),
+        "artifact_sha256": rep["artifact_sha256"],
+        "baseline_id": active_baseline["id"] if active_baseline else None,
+        "requested_by": member.user_id,
+        "model_id": rep["model_id"],
+        "model_fingerprint": rep["model_fingerprint"],
+        "policy_version": rep["policy_version"],
+        "scenario_ids": list(REQUIRED_SCENARIOS),
+        "status": "complete",
+        "decision": result["decision"],
+        "stages_json": result["stages"],
+        "findings_json": result["findings"],
+        "started_at": rep["started_at"],
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+    }
+    report_row = {
+        "org_id": member.org_id,
+        "run_id": result["run_id"],
+        "report_hash": result["report_hash"],
+        "report_json": rep,
+        "signature": result["signature_b64"],
+        "key_id": result["key_id"],
+    }
+    store.persist_validation_run_and_report(run_row, report_row)
+
     store.append_audit_event(
         org_id=member.org_id,
         actor_id=member.user_id,
         action="assurance_run_executed",
-        resource_type="artifact",
-        resource_id=str(art["id"]),
+        resource_type="validation_run",
+        resource_id=result["run_id"],
         outcome=result["decision"],
-        metadata={"run_id": result["run_id"], "report_hash": result["report_hash"]},
+        metadata={"artifact_id": str(art["id"]), "report_hash": result["report_hash"]},
     )
     return result
 
@@ -111,13 +177,51 @@ def record_human_recovery_decision(
     req: HumanRecoveryDecisionRequest,
     member: AuthenticatedMember = Depends(require_member({"approver", "admin"})),
 ) -> dict[str, Any]:
-    if req.human_decision == "approved_for_reviewed_recovery" and req.run_decision != "RECOMMENDED":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot approve recovery for a run with decision '{req.run_decision}'. Only RECOMMENDED runs may be approved.",
-        )
+    from services.api.main import signing_service
 
     store = get_supabase_store()
+    run_row, report_row = store.get_validation_run_and_report(member.org_id, run_id)
+    if run_row is None or report_row is None:
+        raise HTTPException(status_code=404, detail="Validation run or signed report not found in organization.")
+
+    if run_row.get("status") != "complete":
+        raise HTTPException(status_code=409, detail=f"Validation run is in status '{run_row.get('status')}', not complete.")
+
+    # Verify signed report integrity before trusting persisted decision
+    sig_ok, sig_msg = signing_service.verify_canonical_manifest(
+        manifest=dict(report_row["report_json"]),
+        signature_b64=str(report_row["signature"]),
+        key_id=str(report_row["key_id"]),
+        context="resure-ot:report:v1",
+    )
+    if not sig_ok:
+        raise HTTPException(status_code=409, detail=f"Signed report verification failed: {sig_msg}")
+
+    # Prevent self-approval of own requested run or own uploaded artifact
+    if str(run_row.get("requested_by")) == member.user_id:
+        raise HTTPException(status_code=403, detail="Self-approval prohibited: requester cannot approve own validation run.")
+    art = store.get_artifact(member.org_id, str(run_row["artifact_id"]))
+    if art is not None and str(art.get("uploader_id")) == member.user_id:
+        raise HTTPException(status_code=403, detail="Self-approval prohibited: uploader cannot approve own artifact run.")
+
+    persisted_decision = str(run_row.get("decision"))
+    if req.human_decision == "approved_for_reviewed_recovery" and persisted_decision != "RECOMMENDED":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot approve recovery for a run with persisted decision '{persisted_decision}'. Only RECOMMENDED runs may be approved.",
+        )
+
+    try:
+        dec_row = store.record_human_recovery_decision(
+            org_id=member.org_id,
+            run_id=run_id,
+            reviewer_id=member.user_id,
+            decision=req.human_decision,
+            rationale=req.rationale,
+        )
+    except SupabaseStoreError as exc:
+        raise HTTPException(status_code=409, detail=f"Duplicate or invalid recovery decision: {exc}") from exc
+
     store.append_audit_event(
         org_id=member.org_id,
         actor_id=member.user_id,
@@ -125,12 +229,13 @@ def record_human_recovery_decision(
         resource_type="validation_run",
         resource_id=run_id,
         outcome=req.human_decision,
-        metadata={"run_decision": req.run_decision, "rationale": req.rationale},
+        metadata={"persisted_decision": persisted_decision, "rationale": req.rationale},
     )
     return {
+        "decision_record": dec_row,
         "run_id": run_id,
         "human_decision": req.human_decision,
         "recorded_by": member.user_id,
         "auto_restore_executed": False,
-        "note": "Human recovery decision recorded. No autonomous equipment restoration is performed.",
+        "note": "Human recovery decision persisted. No autonomous equipment restoration is performed.",
     }

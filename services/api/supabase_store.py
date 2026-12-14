@@ -313,6 +313,72 @@ class SupabaseStore:
             r.raise_for_status()
             return r.json()
 
+    def persist_validation_run_and_report(
+        self,
+        run_row: dict[str, Any],
+        report_row: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        with httpx.Client(timeout=10.0) as c:
+            rr = c.post(
+                self._rest_url("validation_runs"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json=run_row,
+            )
+            if rr.status_code >= 400:
+                raise SupabaseStoreError(f"Validation run insert failed ({rr.status_code}): {rr.text[:200]}")
+            rp = c.post(
+                self._rest_url("reports"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json=report_row,
+            )
+            if rp.status_code >= 400:
+                raise SupabaseStoreError(f"Report insert failed ({rp.status_code}): {rp.text[:200]}")
+            return rr.json()[0], rp.json()[0]
+
+    def get_validation_run_and_report(self, org_id: str, run_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        with httpx.Client(timeout=10.0) as c:
+            rr = c.get(
+                self._rest_url("validation_runs"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "id": f"eq.{run_id}"},
+            )
+            rr.raise_for_status()
+            runs = rr.json()
+            if not runs:
+                return None, None
+            rp = c.get(
+                self._rest_url("reports"),
+                headers=self._headers,
+                params={"org_id": f"eq.{org_id}", "run_id": f"eq.{run_id}"},
+            )
+            rp.raise_for_status()
+            reports = rp.json()
+            return runs[0], (reports[0] if reports else None)
+
+    def record_human_recovery_decision(
+        self,
+        org_id: str,
+        run_id: str,
+        reviewer_id: str,
+        decision: str,
+        rationale: str,
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=10.0) as c:
+            r = c.post(
+                self._rest_url("recovery_decisions"),
+                headers={**self._headers, "Prefer": "return=representation"},
+                json={
+                    "org_id": org_id,
+                    "run_id": run_id,
+                    "reviewer_id": reviewer_id,
+                    "decision": decision,
+                    "rationale": rationale,
+                },
+            )
+            if r.status_code >= 400:
+                raise SupabaseStoreError(f"Recovery decision insert failed ({r.status_code}): {r.text[:200]}")
+            return r.json()[0]
+
 
 @lru_cache(maxsize=1)
 def get_supabase_store() -> SupabaseStore:

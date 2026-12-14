@@ -127,11 +127,20 @@ export function VaultPanel() {
     run_id: string;
     decision: string;
     stages: Array<{ stage: string; status: string }>;
-    findings: Array<{ check_id: string; severity: string; message: string }>;
+    findings: Array<{ check_id: string; severity: string; message: string; remedy_text?: string }>;
+    cosim_results?: Array<{
+      scenario: string;
+      cosim_status: string;
+      trace?: Array<{ step: number; after?: { vm_pu_min?: number; vm_pu_max?: number; line_loading_max_pct?: number } }>;
+    }>;
+    report_payload: Record<string, unknown>;
     report_hash: string;
     signature_b64: string;
+    key_id: string;
   } | null>(null);
   const [runningAssurance, setRunningAssurance] = useState(false);
+  const [reportVerifyMsg, setReportVerifyMsg] = useState<string | null>(null);
+  const [humanDecisionMsg, setHumanDecisionMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!supabase) return;
@@ -290,24 +299,31 @@ export function VaultPanel() {
     if (!session?.access_token || !selectedAssetId) return;
     setActionError(null);
     setAssuranceResult(null);
+    setReportVerifyMsg(null);
+    setHumanDecisionMsg(null);
     setRunningAssurance(true);
     try {
-      const activeBase = baselines.find((b) => b.status === "active");
       const res = await authedFetch<{
         run_id: string;
         decision: string;
         stages: Array<{ stage: string; status: string }>;
-        findings: Array<{ check_id: string; severity: string; message: string }>;
+        findings: Array<{ check_id: string; severity: string; message: string; remedy_text?: string }>;
+        cosim_results?: Array<{
+          scenario: string;
+          cosim_status: string;
+          trace?: Array<{ step: number; after?: { vm_pu_min?: number; vm_pu_max?: number; line_loading_max_pct?: number } }>;
+        }>;
+        report_payload: Record<string, unknown>;
         report_hash: string;
         signature_b64: string;
+        key_id: string;
       }>("/api/v1/runs", session.access_token, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           asset_id: selectedAssetId,
           artifact_id: artifactId,
-          baseline_artifact_id: activeBase?.artifact_id ?? null,
-          scenarios: ["normal_profile", "peak_profile"],
+          scenarios: ["normal_profile", "peak_profile", "reduced_generation"],
         }),
       });
       setAssuranceResult(res);
@@ -315,6 +331,74 @@ export function VaultPanel() {
       setActionError(err instanceof Error ? err.message : "Assurance run failed.");
     } finally {
       setRunningAssurance(false);
+    }
+  }
+
+  async function handleVerifySignedReport() {
+    if (!assuranceResult) return;
+    setReportVerifyMsg(null);
+    try {
+      const resp = await fetch(`${API_BASE_URL}/api/v1/verify/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          report_payload: assuranceResult.report_payload,
+          signature_b64: assuranceResult.signature_b64,
+          key_id: assuranceResult.key_id,
+        }),
+      });
+      const data = (await resp.json()) as { decision: string; message: string };
+      setReportVerifyMsg(`${data.decision}: ${data.message}`);
+    } catch (err) {
+      setReportVerifyMsg(err instanceof Error ? err.message : "Report verification failed.");
+    }
+  }
+
+  function handleDownloadSignedReport() {
+    if (!assuranceResult) return;
+    const blob = new Blob(
+      [
+        JSON.stringify(
+          {
+            report_payload: assuranceResult.report_payload,
+            report_hash: assuranceResult.report_hash,
+            signature_b64: assuranceResult.signature_b64,
+            key_id: assuranceResult.key_id,
+          },
+          null,
+          2
+        ),
+      ],
+      { type: "application/json" }
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `resure-ot-report-${assuranceResult.run_id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleHumanDecision(humanDecision: "approved_for_reviewed_recovery" | "declined") {
+    if (!session?.access_token || !assuranceResult) return;
+    setActionError(null);
+    setHumanDecisionMsg(null);
+    try {
+      const res = await authedFetch<{ human_decision: string; note: string }>(
+        `/api/v1/runs/${assuranceResult.run_id}/decision`,
+        session.access_token,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            human_decision: humanDecision,
+            rationale: `${humanDecision} after S3 assurance review`,
+          }),
+        }
+      );
+      setHumanDecisionMsg(`${res.human_decision}: ${res.note}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Human decision failed.");
     }
   }
 
@@ -682,10 +766,18 @@ export function VaultPanel() {
 
           {/* Sprint S3 Recovery Assurance Result */}
           {assuranceResult && (
-            <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
+            <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">6. Recovery Assurance Run (S3)</h3>
-                <span className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1 font-mono text-xs text-[#54D9BB]">
+                <span
+                  className={`rounded border px-2.5 py-1 font-mono text-xs ${
+                    assuranceResult.decision === "RECOMMENDED"
+                      ? "border-[#54D9BB]/40 bg-[#54D9BB]/10 text-[#54D9BB]"
+                      : assuranceResult.decision === "REJECTED"
+                      ? "border-[#FF7777]/40 bg-[#FF7777]/10 text-[#FF7777]"
+                      : "border-[#E8B35A]/40 bg-[#E8B35A]/10 text-[#E8B35A]"
+                  }`}
+                >
                   {assuranceResult.decision}
                 </span>
               </div>
@@ -699,18 +791,77 @@ export function VaultPanel() {
                   </span>
                 ))}
               </div>
+              {assuranceResult.cosim_results && assuranceResult.cosim_results.length > 0 && (
+                <div className="grid gap-2 sm:grid-cols-3 text-xs">
+                  {assuranceResult.cosim_results.map((cr) => {
+                    const last = cr.trace?.[cr.trace.length - 1]?.after;
+                    return (
+                      <div key={cr.scenario} className="rounded border border-[#263547] bg-[#0B111B] p-2.5 font-mono text-[11px]">
+                        <div className="text-[#E2E8F0]">{cr.scenario} ({cr.cosim_status})</div>
+                        {last && (
+                          <div className="mt-1 text-[#94A3B8]">
+                            V=[{last.vm_pu_min}, {last.vm_pu_max ?? last.vm_pu_min}] pu | Load={last.line_loading_max_pct}%
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               <div className="rounded border border-[#263547] bg-[#0B111B] p-2.5 font-mono text-[11px] text-[#94A3B8]">
                 report_hash: {assuranceResult.report_hash}
               </div>
               {assuranceResult.findings.length > 0 && (
-                <div className="space-y-1 text-xs text-[#E8B35A]">
+                <div className="space-y-1.5 text-xs">
                   {assuranceResult.findings.map((f, i) => (
-                    <div key={i}>
-                      <span className="font-mono font-semibold">{f.check_id}:</span> {f.message}
+                    <div key={i} className="rounded border border-[#E8B35A]/30 bg-[#0B111B] p-2 text-[#E8B35A]">
+                      <div>
+                        <span className="font-mono font-semibold">{f.check_id}:</span> {f.message}
+                      </div>
+                      {f.remedy_text && (
+                        <div className="mt-0.5 text-[11px] text-[#94A3B8]">Remedy: {f.remedy_text}</div>
+                      )}
                     </div>
                   ))}
                 </div>
               )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadSignedReport()}
+                  className="inline-flex items-center gap-1 rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5 text-xs text-[#54D9BB]"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Signed Report
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleVerifySignedReport()}
+                  className="rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5 text-xs text-[#E2E8F0]"
+                >
+                  Verify Report Signature
+                </button>
+                {["approver", "admin"].includes(member.role) && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={assuranceResult.decision !== "RECOMMENDED"}
+                      onClick={() => void handleHumanDecision("approved_for_reviewed_recovery")}
+                      className="rounded bg-[#54D9BB] px-3 py-1.5 text-xs font-semibold text-[#0B111B] disabled:opacity-40"
+                    >
+                      Approve Recovery (Human Review)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleHumanDecision("declined")}
+                      className="rounded border border-[#FF7777]/40 bg-[#FF7777]/10 px-3 py-1.5 text-xs text-[#FF7777]"
+                    >
+                      Decline Recovery
+                    </button>
+                  </>
+                )}
+              </div>
+              {reportVerifyMsg && <div className="text-xs text-[#54D9BB]">{reportVerifyMsg}</div>}
+              {humanDecisionMsg && <div className="text-xs text-[#54D9BB]">{humanDecisionMsg}</div>}
             </section>
           )}
         </>

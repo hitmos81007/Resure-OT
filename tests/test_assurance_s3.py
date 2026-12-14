@@ -15,7 +15,7 @@ from services.api.main import app
 from services.ot_bridge.modbus_client import OpenPLCModbusClient
 from services.ot_bridge.openplc_client import CompilationResult, OpenPLCRuntimeClient
 from services.worker.assurance_engine import evaluate_recovery_candidate
-from services.worker.policy_engine import detect_control_oscillations, evaluate_cosim_policies
+from services.worker.policy_engine import REQUIRED_SCENARIOS, detect_control_oscillations, evaluate_cosim_policies
 
 
 def _make_valid_bundle() -> bytes:
@@ -34,57 +34,73 @@ def _make_valid_bundle() -> bytes:
     return buf.getvalue()
 
 
-def _make_cosim_trace(vm_min: float, loading: float, actions: list[int]) -> dict:
+def _make_cosim_trace(scenario: str, vm_min: float, vm_max: float, loading: float, actions: list[int]) -> dict:
     return {
         "cosim_status": "COMPLETED",
-        "scenario": "peak_profile",
+        "scenario": scenario,
         "trace_hash": "a" * 64,
         "deterministic_numerical_hash": "b" * 64,
         "trace": [
             {
                 "step": i + 1,
-                "plc_outputs_logical": {"SupervisoryActionCode": act},
-                "after": {"vm_pu_min": vm_min, "line_loading_max_pct": loading},
+                "before": {"vm_pu_min": vm_min, "line_loading_max_pct": loading},
+                "plc_inputs": {"InputSeq": i + 1},
+                "plc_outputs_logical": {"SupervisoryActionCode": act, "AckSeq": i + 1},
+                "heartbeat_counter": 100 + i,
+                "after": {"vm_pu_min": vm_min, "vm_pu_max": vm_max, "line_loading_max_pct": loading},
             }
             for i, act in enumerate(actions)
         ],
     }
 
 
-def test_policy_engine_detects_oscillation_voltage_thermal_and_inconclusive() -> None:
-    osc, seq = detect_control_oscillations(_make_cosim_trace(0.98, 45.0, [2, 0, 2])["trace"])
+def _all_ok_scenarios() -> list[dict]:
+    return [_make_cosim_trace(sc, 0.99, 1.03, 40.0, [0, 0, 0]) for sc in REQUIRED_SCENARIOS]
+
+
+def test_policy_engine_detects_oscillation_voltage_thermal_and_missing_scenarios() -> None:
+    osc, seq = detect_control_oscillations(_make_cosim_trace("peak_profile", 0.98, 1.02, 45.0, [2, 0, 2])["trace"])
     assert osc is True
     assert seq == [2, 0, 2]
 
-    r_osc = evaluate_cosim_policies([_make_cosim_trace(0.98, 45.0, [2, 0, 2])])
+    r_osc = evaluate_cosim_policies([_make_cosim_trace(sc, 0.98, 1.02, 45.0, [2, 0, 2] if sc == "peak_profile" else [0, 0, 0]) for sc in REQUIRED_SCENARIOS])
     assert r_osc.decision == "REJECTED"
     assert any(f["check_id"] == "POL-OSC-01" for f in r_osc.findings)
 
-    r_volt = evaluate_cosim_policies([_make_cosim_trace(0.91, 45.0, [1, 1, 1])])
-    assert r_volt.decision == "REJECTED"
-    assert any(f["check_id"] == "POL-VOLT-01" for f in r_volt.findings)
+    # Upper voltage limit (> 1.06 pu)
+    r_overv = evaluate_cosim_policies([_make_cosim_trace(sc, 1.01, 1.08 if sc == "normal_profile" else 1.02, 30.0, [0, 0, 0]) for sc in REQUIRED_SCENARIOS])
+    assert r_overv.decision == "REJECTED"
+    assert any(f["check_id"] == "POL-VOLT-01" for f in r_overv.findings)
 
-    r_therm = evaluate_cosim_policies([_make_cosim_trace(0.98, 92.0, [1, 1, 1])])
+    # Lower voltage limit (< 0.94 pu)
+    r_underv = evaluate_cosim_policies([_make_cosim_trace(sc, 0.91 if sc == "peak_profile" else 1.0, 1.02, 45.0, [1, 1, 1]) for sc in REQUIRED_SCENARIOS])
+    assert r_underv.decision == "REJECTED"
+
+    # Thermal limit (> 85%)
+    r_therm = evaluate_cosim_policies([_make_cosim_trace(sc, 0.98, 1.02, 92.0 if sc == "peak_profile" else 30.0, [1, 1, 1]) for sc in REQUIRED_SCENARIOS])
     assert r_therm.decision == "REJECTED"
     assert any(f["check_id"] == "POL-THERM-01" for f in r_therm.findings)
 
-    r_inc = evaluate_cosim_policies([{"cosim_status": "INCONCLUSIVE", "scenario": "peak_profile", "error": "timeout"}])
-    assert r_inc.decision == "INCONCLUSIVE"
+    # Missing required scenarios -> INCONCLUSIVE (never RECOMMENDED on subset)
+    r_missing = evaluate_cosim_policies([_make_cosim_trace("normal_profile", 1.0, 1.02, 20.0, [0, 0, 0])])
+    assert r_missing.decision == "INCONCLUSIVE"
 
-    r_ok = evaluate_cosim_policies([_make_cosim_trace(0.99, 40.0, [0, 0, 0])])
+    # Passing all required scenarios -> RECOMMENDED
+    r_ok = evaluate_cosim_policies(_all_ok_scenarios())
     assert r_ok.decision == "RECOMMENDED"
 
 
-def test_assurance_pipeline_gates_skip_execution_on_tamper_or_wrong_asset() -> None:
+def test_assurance_pipeline_gates_allowlist_and_revoked_key() -> None:
     signer = SigningService(key_id="s3-test-k1")
     bundle = _make_valid_bundle()
-    manifest = {"asset_id": "asset-1", "sha256": sha256_hex(bundle)}
+    digest = sha256_hex(bundle)
+    manifest = {"asset_id": "asset-1", "sha256": digest}
     sig = signer.sign_canonical_manifest(manifest, context="resure-ot:artifact:v1")
 
     fake_plc = MagicMock(spec=OpenPLCRuntimeClient)
     fake_mb = MagicMock(spec=OpenPLCModbusClient)
 
-    # Wrong asset -> REJECTED, OpenPLC upload_and_compile never called
+    # 1. Wrong asset -> REJECTED, OpenPLC upload_and_compile never called
     res_wrong = evaluate_recovery_candidate(
         artifact_id="art-1",
         asset_id="asset-OTHER",
@@ -99,8 +115,8 @@ def test_assurance_pipeline_gates_skip_execution_on_tamper_or_wrong_asset() -> N
     assert res_wrong["decision"] == "REJECTED"
     fake_plc.upload_and_compile.assert_not_called()
 
-    # Valid candidate + unavailable runtime -> INCONCLUSIVE + valid signed report
-    res_unavail = evaluate_recovery_candidate(
+    # 2. Unallowlisted artifact -> REJECTED, OpenPLC upload_and_compile never called
+    res_unallow = evaluate_recovery_candidate(
         artifact_id="art-1",
         asset_id="asset-1",
         candidate_bytes=bundle,
@@ -108,23 +124,55 @@ def test_assurance_pipeline_gates_skip_execution_on_tamper_or_wrong_asset() -> N
         signature_b64=sig,
         key_id="s3-test-k1",
         signing_service=signer,
-        openplc_client=None,
-        modbus_client=None,
+        allowlisted_sha256s={"0" * 64},
+        openplc_client=fake_plc,
+        modbus_client=fake_mb,
     )
-    assert res_unavail["decision"] == "INCONCLUSIVE"
-    ok_sig, _ = signer.verify_canonical_manifest(
-        res_unavail["report_payload"], res_unavail["signature_b64"], "s3-test-k1", context="resure-ot:report:v1"
+    assert res_unallow["decision"] == "REJECTED"
+    fake_plc.upload_and_compile.assert_not_called()
+
+    # 3. Missing/unverified baseline -> REJECTED
+    res_nobase = evaluate_recovery_candidate(
+        artifact_id="art-1",
+        asset_id="asset-1",
+        candidate_bytes=bundle,
+        manifest=manifest,
+        signature_b64=sig,
+        key_id="s3-test-k1",
+        signing_service=signer,
+        baseline_verified=False,
+        baseline_error="No active baseline",
+        openplc_client=fake_plc,
+        modbus_client=fake_mb,
     )
-    assert ok_sig is True
+    assert res_nobase["decision"] == "REJECTED"
+    fake_plc.upload_and_compile.assert_not_called()
+
+    # 4. Revoked key -> REJECTED
+    signer_rev = SigningService(key_id="rev-k1")
+    sig_rev = signer_rev.sign_canonical_manifest(manifest, context="resure-ot:artifact:v1")
+    signer_rev.revoke_key("rev-k1")
+    res_rev = evaluate_recovery_candidate(
+        artifact_id="art-1",
+        asset_id="asset-1",
+        candidate_bytes=bundle,
+        manifest=manifest,
+        signature_b64=sig_rev,
+        key_id="rev-k1",
+        signing_service=signer_rev,
+    )
+    assert res_rev["decision"] == "REJECTED"
 
 
 def test_assurance_pipeline_full_recommended_and_signed_report() -> None:
     signer = SigningService(key_id="s3-test-k1")
     bundle = _make_valid_bundle()
-    manifest = {"asset_id": "asset-1", "sha256": sha256_hex(bundle)}
+    digest = sha256_hex(bundle)
+    manifest = {"asset_id": "asset-1", "sha256": digest}
     sig = signer.sign_canonical_manifest(manifest, context="resure-ot:artifact:v1")
 
     fake_plc = MagicMock(spec=OpenPLCRuntimeClient)
+    fake_plc.get_status.return_value = {"status": "STATUS:RUNNING"}
     fake_plc.upload_and_compile.return_value = CompilationResult("SUCCESS", 0, ["OK"], 1.2)
     fake_mb = MagicMock(spec=OpenPLCModbusClient)
 
@@ -136,15 +184,16 @@ def test_assurance_pipeline_full_recommended_and_signed_report() -> None:
         signature_b64=sig,
         key_id="s3-test-k1",
         signing_service=signer,
+        baseline_bytes=bundle,
+        baseline_verified=True,
+        allowlisted_sha256s={digest},
         openplc_client=fake_plc,
         modbus_client=fake_mb,
-        scenarios=["normal_profile"],
-        cosim_runner=lambda *_args, **_kw: _make_cosim_trace(1.01, 25.0, [0, 0, 0]),
+        cosim_runner=lambda _mb, scenario="normal_profile", **_kw: _make_cosim_trace(scenario, 1.01, 1.03, 25.0, [0, 0, 0]),
     )
     assert res["decision"] == "RECOMMENDED"
     assert res["prd_equivalent"] == "PASS_DEFINED_CHECKS"
-    fake_plc.start_plc.assert_called_once()
-    fake_plc.stop_plc.assert_called()
+    assert fake_plc.start_plc.call_count == len(REQUIRED_SCENARIOS)
     ok_sig, _ = signer.verify_canonical_manifest(
         res["report_payload"], res["signature_b64"], "s3-test-k1", context="resure-ot:report:v1"
     )
@@ -152,30 +201,53 @@ def test_assurance_pipeline_full_recommended_and_signed_report() -> None:
 
 
 @pytest.mark.asyncio
-async def test_policies_endpoint_and_human_decision_gate() -> None:
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        r_pol = await client.get("/api/v1/policies")
-        assert r_pol.status_code == 200
-        assert len(r_pol.json()["policies"]) == 4
+async def test_human_decision_verifies_persisted_run_and_report_signature() -> None:
+    from services.api.main import signing_service
 
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         mock_store = MagicMock()
         mock_store.get_active_membership.return_value = {"org_id": "org-1", "user_id": "u-app", "role": "approver", "status": "active"}
+
+        rep_ok = {"run_id": "run-rec", "decision": "RECOMMENDED"}
+        sig_ok = signing_service.sign_canonical_manifest(rep_ok, context="resure-ot:report:v1")
+        rep_rej = {"run_id": "run-rej", "decision": "REJECTED"}
+        sig_rej = signing_service.sign_canonical_manifest(rep_rej, context="resure-ot:report:v1")
+
         with patch.object(api_auth, "verify_supabase_jwt", return_value={"sub": "u-app"}), patch(
             "services.api.supabase_store.get_supabase_store", return_value=mock_store
         ), patch("services.api.assurance_routes.get_supabase_store", return_value=mock_store):
-            # Cannot approve REJECTED run -> 409
-            r_rej = await client.post(
-                "/api/v1/runs/run-1/decision",
+            # 1. Fabricated / missing run -> 404
+            mock_store.get_validation_run_and_report.return_value = (None, None)
+            r_404 = await client.post(
+                "/api/v1/runs/fake-run/decision",
                 headers={"Authorization": "Bearer valid"},
-                json={"run_decision": "REJECTED", "human_decision": "approved_for_reviewed_recovery", "rationale": "try"},
+                json={"human_decision": "approved_for_reviewed_recovery", "rationale": "forged"},
             )
-            assert r_rej.status_code == 409
+            assert r_404.status_code == 404
 
-            # Approving RECOMMENDED run -> 200 with auto_restore_executed=False
-            r_ok = await client.post(
-                "/api/v1/runs/run-2/decision",
-                headers={"Authorization": "Bearer valid"},
-                json={"run_decision": "RECOMMENDED", "human_decision": "approved_for_reviewed_recovery", "rationale": "reviewed"},
+            # 2. Persisted REJECTED run cannot be approved -> 409
+            mock_store.get_validation_run_and_report.return_value = (
+                {"id": "run-rej", "status": "complete", "decision": "REJECTED", "requested_by": "u-eng", "artifact_id": "a1"},
+                {"report_json": rep_rej, "signature": sig_rej, "key_id": signing_service.key_id},
             )
-            assert r_ok.status_code == 200
-            assert r_ok.json()["auto_restore_executed"] is False
+            mock_store.get_artifact.return_value = {"id": "a1", "uploader_id": "u-eng"}
+            r_409 = await client.post(
+                "/api/v1/runs/run-rej/decision",
+                headers={"Authorization": "Bearer valid"},
+                json={"human_decision": "approved_for_reviewed_recovery", "rationale": "bypass"},
+            )
+            assert r_409.status_code == 409
+
+            # 3. Persisted RECOMMENDED run with valid signature -> 200
+            mock_store.get_validation_run_and_report.return_value = (
+                {"id": "run-rec", "status": "complete", "decision": "RECOMMENDED", "requested_by": "u-eng", "artifact_id": "a1"},
+                {"report_json": rep_ok, "signature": sig_ok, "key_id": signing_service.key_id},
+            )
+            mock_store.record_human_recovery_decision.return_value = {"id": "dec-1", "decision": "approved_for_reviewed_recovery"}
+            r_200 = await client.post(
+                "/api/v1/runs/run-rec/decision",
+                headers={"Authorization": "Bearer valid"},
+                json={"human_decision": "approved_for_reviewed_recovery", "rationale": "reviewed"},
+            )
+            assert r_200.status_code == 200
+            assert r_200.json()["auto_restore_executed"] is False

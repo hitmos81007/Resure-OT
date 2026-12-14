@@ -175,6 +175,7 @@ def run_closed_loop_cosim(
                 },
                 "after": {
                     "vm_pu_min": round(float(net.res_bus["vm_pu"].min()), 5),
+                    "vm_pu_max": round(float(net.res_bus["vm_pu"].max()), 5),
                     "line_loading_max_pct": round(float(net.res_line["loading_percent"].max()), 4),
                     "total_load_p_mw": round(float(net.load["p_mw"].sum()), 6),
                     "total_sgen_p_mw": round(float(net.sgen["p_mw"].sum()), 6) if len(net.sgen) > 0 else 0.0,

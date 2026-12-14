@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     supabase_jwt_audience: str = "authenticated"
     openplc_operational_url: str = ""
     openplc_sandbox_url: str = ""
+    openplc_ca_path: str = ""
+    openplc_allow_insecure_localhost: bool = False
+    allowlisted_lab_sha256s: str = ""
 
     @property
     def cors_origins_list(self) -> list[str]:
