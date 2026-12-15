@@ -20,24 +20,26 @@ export function NetworkTopology({
     const flowNodes: Node[] = buses.map((bus, idx) => {
       const col = idx % 5;
       const row = Math.floor(idx / 5);
-      const lowV = bus.vm_pu < 0.95;
-      const highV = bus.vm_pu > 1.05;
-      const borderColor = lowV || highV ? "#E8B35A" : "#54D9BB";
+      const lowV = bus.vm_pu < 0.94;
+      const highV = bus.vm_pu > 1.06;
+      const borderColor = lowV || highV ? "#D97706" : "#2563EB";
       return {
         id: String(bus.bus_id),
-        position: { x: col * 170 + 20, y: row * 95 + 20 },
+        position: { x: col * 175 + 20, y: row * 95 + 20 },
         data: {
           label: `Bus ${bus.bus_id} (${bus.vm_pu} pu)`,
         },
         style: {
-          background: "#0B111B",
-          color: "#E2E8F0",
-          border: `1px solid ${borderColor}`,
-          borderRadius: "6px",
+          background: "#FFFFFF",
+          color: "#0F172A",
+          border: `1.5px solid ${borderColor}`,
+          borderRadius: "8px",
           fontSize: "11px",
+          fontWeight: 600,
           fontFamily: "monospace",
           padding: "6px 8px",
-          width: 145,
+          width: 150,
+          boxShadow: "0 1px 2px rgba(15,23,42,0.06)",
         },
       };
     });
@@ -48,12 +50,16 @@ export function NetworkTopology({
       target: String(line.to_bus),
       label: `${line.loading_percent}%`,
       style: {
-        stroke: line.loading_percent > 80 ? "#FF7777" : "#263547",
+        stroke: line.loading_percent > 85 ? "#DC2626" : "#94A3B8",
         strokeWidth: 2,
       },
       labelStyle: {
-        fill: "#94A3B8",
+        fill: "#475569",
         fontSize: 10,
+        fontWeight: 600,
+      },
+      labelBgStyle: {
+        fill: "#FFFFFF",
       },
     }));
 
@@ -61,9 +67,9 @@ export function NetworkTopology({
   }, [buses, lines]);
 
   return (
-    <div className="h-64 w-full rounded border border-[#263547] bg-[#0B111B]">
+    <div className="h-72 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
       <ReactFlow nodes={nodes} edges={edges} fitView proOptions={{ hideAttribution: true }}>
-        <Background color="#263547" gap={16} />
+        <Background color="#CBD5E1" gap={16} />
         <Controls />
       </ReactFlow>
     </div>

@@ -1,19 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
   Cpu,
   Download,
-  FileCheck2,
   Lock,
   Play,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Upload,
-  XCircle,
 } from "lucide-react";
 import {
   Bar,
@@ -36,27 +32,17 @@ import {
   api,
 } from "./api";
 import { NetworkTopology } from "./NetworkTopology";
-
-type StatusTone = "verified" | "review" | "failed" | "muted";
-
-function StatusPill({ tone, label }: { tone: StatusTone; label: string }) {
-  const styles: Record<StatusTone, string> = {
-    verified: "border-[#54D9BB]/40 bg-[#54D9BB]/10 text-[#54D9BB]",
-    review: "border-[#E8B35A]/40 bg-[#E8B35A]/10 text-[#E8B35A]",
-    failed: "border-[#FF7777]/40 bg-[#FF7777]/10 text-[#FF7777]",
-    muted: "border-[#263547] bg-[#141F2E] text-[#94A3B8]",
-  };
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${styles[tone]}`}
-    >
-      {tone === "verified" && <CheckCircle2 className="h-3.5 w-3.5" />}
-      {tone === "review" && <AlertTriangle className="h-3.5 w-3.5" />}
-      {tone === "failed" && <XCircle className="h-3.5 w-3.5" />}
-      {label}
-    </span>
-  );
-}
+import {
+  AlertBanner,
+  BrandLogo,
+  LabBoundaryBanner,
+  StatusBadge,
+  SurfaceCard,
+  btnPrimaryClass,
+  btnSecondaryClass,
+  inputClass,
+  selectClass,
+} from "./components/ui";
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
@@ -93,45 +79,41 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
     initAbortRef.current?.abort();
     const controller = new AbortController();
     initAbortRef.current = controller;
-
     setLoadingInit(true);
     setLoadingModel(true);
     setApiError(null);
 
     try {
-      const [readyRes, capRes] = await Promise.all([
-        api.getReadiness(controller.signal),
+      const [capRes, readyRes] = await Promise.allSettled([
         api.getCapabilities(controller.signal),
+        api.getReadiness(controller.signal),
       ]);
-      setReadiness(readyRes);
-      setCapabilities(capRes);
-      api.getTestbedStatus(controller.signal).then(setTestbedStatus).catch(() => null);
+      if (initAbortRef.current !== controller) return;
 
-      if (capRes.demo_enabled) {
-        api
-          .getDemoCatalog(controller.signal)
-          .then((cat) => {
-            setCatalog(cat);
-            setKeyIdOverride(cat.sample_artifact.key_id);
-          })
-          .catch(() => null);
+      if (capRes.status === "fulfilled") {
+        setCapabilities(capRes.value);
+      } else if (!isAbortError(capRes.reason)) {
+        setApiError(capRes.reason instanceof Error ? capRes.reason.message : "Backend unreachable.");
       }
-    } catch (err) {
-      if (!isAbortError(err)) {
-        setApiError(err instanceof Error ? err.message : "Unable to reach backend API.");
+
+      if (readyRes.status === "fulfilled") {
+        setReadiness(readyRes.value);
       }
       setLoadingInit(false);
-      setLoadingModel(false);
-      return;
-    } finally {
-      if (initAbortRef.current === controller) setLoadingInit(false);
-    }
 
-    try {
-      const modelsRes = await api.getModels(controller.signal);
-      setModel(modelsRes.models[0] ?? null);
-      const updatedReady = await api.getReadiness(controller.signal);
-      setReadiness(updatedReady);
+      const [modelsRes, catalogRes, tbRes] = await Promise.allSettled([
+        api.getModels(controller.signal),
+        api.getDemoCatalog(controller.signal),
+        api.getTestbedStatus(controller.signal),
+      ]);
+      if (initAbortRef.current !== controller) return;
+
+      if (modelsRes.status === "fulfilled") setModel(modelsRes.value.models[0] ?? null);
+      if (catalogRes.status === "fulfilled") {
+        setCatalog(catalogRes.value);
+        setKeyIdOverride(catalogRes.value.sample_artifact.key_id);
+      }
+      if (tbRes.status === "fulfilled") setTestbedStatus(tbRes.value);
     } catch {
       // handled by status
     } finally {
@@ -230,138 +212,113 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0]">
-      <div className="border-b border-[#263547] bg-[#141F2E] px-4 py-2 text-center text-xs text-[#94A3B8]">
-        Public Laboratory Demo — Controlled benchmark environment, isolated from private organization vaults.
-      </div>
+    <div className="min-h-screen bg-[#F5F7FA] text-[#0F172A] flex flex-col">
+      <LabBoundaryBanner text="Public Laboratory Demo — Controlled benchmark environment, isolated from private organization vaults." />
 
-      <header className="border-b border-[#263547] bg-[#0B111B]/95">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4">
+      <header className="border-b border-[#E2E8F0] bg-[#FFFFFF]">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5">
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onBackToAuth}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#263547] bg-[#141F2E] px-3 py-1.5 text-xs text-[#E2E8F0] hover:border-[#54D9BB]/50"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to Sign In
+            <button type="button" onClick={onBackToAuth} className={btnSecondaryClass}>
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Sign In
             </button>
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-[#54D9BB]" />
-              <span className="text-base font-semibold">ReSure-OT Public Laboratory</span>
-            </div>
+            <BrandLogo subtitle="PUBLIC LABORATORY DEMO" />
           </div>
-
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {loadingInit ? (
-              <StatusPill tone="muted" label="Probing API..." />
-            ) : apiError ? (
-              <StatusPill tone="failed" label="API Unavailable" />
-            ) : loadingModel || readiness?.api_status === "initializing" ? (
-              <StatusPill tone="review" label="Initializing Model..." />
+              <StatusBadge tone="neutral" label="Connecting..." />
+            ) : loadingModel ? (
+              <StatusBadge tone="warning" label="Initializing Model..." />
+            ) : readiness?.api_status === "READY" ? (
+              <StatusBadge tone="success" label="Benchmark Ready" />
             ) : (
-              <StatusPill tone="verified" label="API Connected" />
+              <StatusBadge tone="warning" label={readiness?.api_status ?? "Unavailable"} />
             )}
-            <button
-              type="button"
-              onClick={() => void loadInitial()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#263547] bg-[#141F2E] px-3 py-1.5 text-xs"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
+            <button type="button" onClick={() => void loadInitial()} className={btnSecondaryClass}>
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6">
-        {apiError && (
-          <div className="rounded-lg border border-[#FF7777]/40 bg-[#FF7777]/10 p-4 text-sm text-[#FF7777]">
-            <strong>Backend unreachable ({API_BASE_URL}):</strong> {apiError}
-          </div>
-        )}
+      <main className="mx-auto w-full max-w-6xl space-y-6 px-4 sm:px-6 py-6">
+        {apiError && <AlertBanner tone="error">{apiError}</AlertBanner>}
 
-        <section className="grid gap-4 md:grid-cols-4">
-          <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-4">
-            <div className="flex items-center justify-between text-xs text-[#94A3B8]">
+        {/* Capability Summary */}
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <SurfaceCard className="p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
               <span>SimBench + pandapower</span>
-              <Activity className="h-4 w-4 text-[#54D9BB]" />
+              <Activity className="h-4 w-4 text-[#2563EB]" />
             </div>
-            <div className="mt-2">
-              <StatusPill
-                tone={capabilities?.capabilities.simbench_pandapower_solve.available ? "verified" : "failed"}
-                label={capabilities?.capabilities.simbench_pandapower_solve.available ? "Available" : "Unavailable"}
-              />
-            </div>
-            <p className="mt-2 font-mono text-xs text-[#94A3B8]">
+            <StatusBadge
+              tone={capabilities?.capabilities.simbench_pandapower_solve.available ? "success" : "warning"}
+              label={capabilities?.capabilities.simbench_pandapower_solve.available ? "Available" : "Initializing"}
+            />
+            <div className="font-mono text-[11px] text-[#64748B]">
               {model ? `${model.model_id} (${model.buses} buses)` : "Initializing..."}
-            </p>
-          </div>
+            </div>
+          </SurfaceCard>
 
-          <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-4">
-            <div className="flex items-center justify-between text-xs text-[#94A3B8]">
+          <SurfaceCard className="p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
               <span>Ed25519 + SHA-256</span>
-              <FileCheck2 className="h-4 w-4 text-[#54D9BB]" />
+              <ShieldCheck className="h-4 w-4 text-[#2563EB]" />
             </div>
-            <div className="mt-2">
-              <StatusPill tone="verified" label="Non-Executing Verifier" />
+            <StatusBadge tone="success" label="Non-Executing Verifier" />
+            <div className="font-mono text-[11px] text-[#64748B]">
+              Key: {catalog?.sample_artifact.key_id ?? "resure-ot-lab-key-1"}
             </div>
-            <p className="mt-2 font-mono text-xs text-[#94A3B8]">
-              Key: {catalog?.sample_artifact.key_id ?? "—"}
-            </p>
-          </div>
+          </SurfaceCard>
 
-          <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-4">
-            <div className="flex items-center justify-between text-xs text-[#94A3B8]">
+          <SurfaceCard className="p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
               <span>Hosted OpenPLC Sandbox</span>
-              <Cpu className="h-4 w-4 text-[#E8B35A]" />
+              <Cpu className="h-4 w-4 text-[#D97706]" />
             </div>
-            <div className="mt-2">
-              <StatusPill
-                tone={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "verified" : "review"}
-                label={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "Connected" : "Private Host Required"}
-              />
-            </div>
-            <p className="mt-2 text-xs text-[#94A3B8]">
+            <StatusBadge
+              tone={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "success" : "warning"}
+              label={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "Connected" : "Private Host Required"}
+            />
+            <div className="text-[11px] text-[#64748B]">
               Public uploads are inspection-only; dynamic execution requires isolated private runtime.
-            </p>
-          </div>
+            </div>
+          </SurfaceCard>
 
-          <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-4">
-            <div className="flex items-center justify-between text-xs text-[#94A3B8]">
+          <SurfaceCard className="p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
               <span>Organization Vault</span>
-              <Lock className="h-4 w-4 text-[#54D9BB]" />
+              <Lock className="h-4 w-4 text-[#2563EB]" />
             </div>
-            <div className="mt-2">
-              <StatusPill
-                tone={capabilities?.capabilities.supabase_auth_vault.available ? "verified" : "muted"}
-                label={capabilities?.capabilities.supabase_auth_vault.available ? "Active (Sign In)" : "Not Configured"}
-              />
+            <StatusBadge tone="info" label="Active (Sign In)" />
+            <div className="text-[11px] text-[#64748B]">
+              Sign in for multi-tenant backups, baselines, and approvals.
             </div>
-          </div>
-        </section>
+          </SurfaceCard>
+        </div>
 
         <div className="grid gap-6 lg:grid-cols-2">
-          <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
-            <h2 className="text-base font-semibold">Benchmark Power Flow (SimBench + pandapower)</h2>
+          {/* SimBench Power Flow */}
+          <SurfaceCard className="p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-[#0F172A]">Benchmark Power Flow (SimBench + pandapower)</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Execute steady-state AC load flow across validated rural feeder scenarios.
+              </p>
+            </div>
             <form onSubmit={(e) => void handleSolve(e)} className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-3 text-xs">
+              <div>
+                <label className="block text-xs font-medium text-[#0F172A] mb-1">Scenario</label>
+                <select value={scenario} onChange={(e) => setScenario(e.target.value)} className={selectClass}>
+                  {(model?.scenarios ?? [{ id: "baseline", label: "Baseline", description: "" }]).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2 text-xs">
                 <label className="block">
-                  <span className="text-[#94A3B8]">Scenario</span>
-                  <select
-                    value={scenario}
-                    onChange={(e) => setScenario(e.target.value)}
-                    className="mt-1 w-full rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5 text-xs"
-                  >
-                    {(model?.scenarios ?? [{ id: "baseline", label: "SimBench Base Snapshot" }]).map((sc) => (
-                      <option key={sc.id} value={sc.id}>
-                        {sc.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="text-[#94A3B8]">Load ({loadScale}%)</span>
+                  <span className="font-medium text-[#0F172A]">Load ({loadScale}%)</span>
                   <input
                     type="range"
                     min={50}
@@ -369,11 +326,11 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
                     step={5}
                     value={loadScale}
                     onChange={(e) => setLoadScale(Number(e.target.value))}
-                    className="mt-2 w-full accent-[#54D9BB]"
+                    className="mt-2 w-full accent-[#2563EB]"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-[#94A3B8]">PV / sgen ({sgenScale}%)</span>
+                  <span className="font-medium text-[#0F172A]">PV / sgen ({sgenScale}%)</span>
                   <input
                     type="range"
                     min={0}
@@ -381,60 +338,69 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
                     step={5}
                     value={sgenScale}
                     onChange={(e) => setSgenScale(Number(e.target.value))}
-                    className="mt-2 w-full accent-[#54D9BB]"
+                    className="mt-2 w-full accent-[#2563EB]"
                   />
                 </label>
               </div>
-              <button
-                type="submit"
-                disabled={solving || !model}
-                className="inline-flex items-center gap-2 rounded-md bg-[#54D9BB] px-4 py-2 text-xs font-semibold text-[#0B111B] disabled:opacity-50"
-              >
+              <button type="submit" disabled={solving || !model} className={btnPrimaryClass}>
                 <Play className="h-3.5 w-3.5" />
                 {solving ? "Solving..." : "Run Power Flow"}
               </button>
             </form>
 
-            {solveError && <div className="text-xs text-[#FF7777]">{solveError}</div>}
+            {solveError && <AlertBanner tone="error">{solveError}</AlertBanner>}
 
             {solveResult?.summary && (
               <div className="space-y-3">
                 <div className="grid grid-cols-3 gap-2 text-xs font-mono">
-                  <div className="rounded border border-[#263547] bg-[#0B111B] p-2">
+                  <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-[#0F172A]">
                     V: {solveResult.summary.vm_pu_min}–{solveResult.summary.vm_pu_max} pu
                   </div>
-                  <div className="rounded border border-[#263547] bg-[#0B111B] p-2">
+                  <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-[#0F172A]">
                     Load: {solveResult.summary.line_loading_max_pct}%
                   </div>
-                  <div className="rounded border border-[#263547] bg-[#0B111B] p-2">
+                  <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-[#0F172A]">
                     Ext P: {solveResult.summary.ext_grid_p_mw} MW
                   </div>
                 </div>
-                <div className="h-44 rounded border border-[#263547] bg-[#0B111B] p-2">
+                <div className="h-44 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-2">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={solveResult.buses}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#263547" />
-                      <XAxis dataKey="bus_id" stroke="#94A3B8" fontSize={10} />
-                      <YAxis domain={[0.9, 1.1]} stroke="#94A3B8" fontSize={10} />
-                      <Tooltip contentStyle={{ backgroundColor: "#141F2E", borderColor: "#263547" }} />
-                      <Bar dataKey="vm_pu" fill="#54D9BB" />
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="bus_id" stroke="#64748B" fontSize={10} />
+                      <YAxis domain={[0.9, 1.1]} stroke="#64748B" fontSize={10} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#FFFFFF",
+                          borderColor: "#E2E8F0",
+                          color: "#0F172A",
+                          fontSize: 11,
+                        }}
+                      />
+                      <Bar dataKey="vm_pu" fill="#2563EB" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
                 <NetworkTopology buses={solveResult.buses} lines={solveResult.lines} />
               </div>
             )}
-          </section>
+          </SurfaceCard>
 
-          <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
-            <h2 className="text-base font-semibold">Non-Executing Artifact Integrity Verifier</h2>
+          {/* Non-Executing Artifact Integrity Verifier */}
+          <SurfaceCard className="p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-[#0F172A]">Non-Executing Artifact Integrity Verifier</h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Verify SHA-256 digests and Ed25519 manifest signatures without compiling or running uploaded archives.
+              </p>
+            </div>
             {catalog && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                  <span className="font-mono text-[#94A3B8]">{catalog.sample_artifact.filename}</span>
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+                  <span className="font-mono text-[#475569]">{catalog.sample_artifact.filename}</span>
                   <a
                     href={`${API_BASE_URL}${catalog.sample_artifact.download_path}`}
-                    className="inline-flex items-center gap-1 text-[#54D9BB]"
+                    className="inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:underline"
                   >
                     <Download className="h-3.5 w-3.5" /> Download Sample ZIP
                   </a>
@@ -444,7 +410,7 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
                     type="button"
                     disabled={verifying}
                     onClick={() => void handleOneClickSampleVerify(false)}
-                    className="rounded border border-[#54D9BB]/40 bg-[#54D9BB]/10 px-3 py-1.5 font-medium text-[#54D9BB] hover:bg-[#54D9BB]/20 disabled:opacity-50"
+                    className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-1.5 font-semibold text-[#047857] hover:bg-[#D1FAE5] disabled:opacity-50"
                   >
                     Verify Approved Sample
                   </button>
@@ -452,7 +418,7 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
                     type="button"
                     disabled={verifying}
                     onClick={() => void handleOneClickSampleVerify(true)}
-                    className="rounded border border-[#FF7777]/40 bg-[#FF7777]/10 px-3 py-1.5 font-medium text-[#FF7777] hover:bg-[#FF7777]/20 disabled:opacity-50"
+                    className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 font-semibold text-[#B91C1C] hover:bg-[#FEE2E2] disabled:opacity-50"
                   >
                     Test Tampered Rejection
                   </button>
@@ -464,57 +430,61 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
                 type="file"
                 accept=".zip"
                 onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                className="w-full rounded border border-[#263547] bg-[#0B111B] p-2"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-2 text-xs text-[#0F172A]"
               />
               <input
                 type="text"
                 value={keyIdOverride}
                 onChange={(e) => setKeyIdOverride(e.target.value)}
                 placeholder="Key ID"
-                className="w-full rounded border border-[#263547] bg-[#0B111B] p-2 font-mono"
+                className={`${inputClass} font-mono text-xs`}
               />
-              <button
-                type="submit"
-                disabled={verifying || !selectedFile}
-                className="inline-flex items-center gap-2 rounded-md bg-[#54D9BB] px-4 py-2 font-semibold text-[#0B111B] disabled:opacity-50"
-              >
+              <button type="submit" disabled={verifying || !selectedFile} className={btnPrimaryClass}>
                 <Upload className="h-3.5 w-3.5" />
                 {verifying ? "Verifying..." : "Verify SHA-256 & Ed25519"}
               </button>
             </form>
-            {verifyError && <div className="text-xs text-[#FF7777]">{verifyError}</div>}
+            {verifyError && <AlertBanner tone="error">{verifyError}</AlertBanner>}
             {integrityResult && (
-              <div className="space-y-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                <StatusPill
-                  tone={integrityResult.decision === "PASS_DEFINED_CHECKS" ? "verified" : "failed"}
+              <div className="space-y-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs">
+                <StatusBadge
+                  tone={integrityResult.decision === "PASS_DEFINED_CHECKS" ? "success" : "danger"}
                   label={integrityResult.decision}
                 />
-                <div className="font-mono text-[11px] text-[#94A3B8]">
+                <div className="font-mono text-[11px] text-[#64748B] break-all">
                   SHA-256: {integrityResult.observed_sha256}
                 </div>
                 {integrityResult.findings.map((f, i) => (
-                  <div key={i} className="flex items-center gap-1.5 text-[#FF7777]">
-                    <ShieldAlert className="h-3.5 w-3.5" /> {f.check_id}: {f.message}
+                  <div key={i} className="flex items-start gap-1.5 text-[#B91C1C]">
+                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      <span className="font-mono font-semibold">{f.check_id}:</span> {f.message}
+                    </span>
                   </div>
                 ))}
               </div>
             )}
             {testbedStatus && (
-              <div className="rounded border border-[#263547] bg-[#0B111B] p-3 text-xs text-[#94A3B8]">
-                <div className="font-semibold text-[#E2E8F0]">Registered Lab Program: {testbedStatus.plc_program.name}</div>
-                <div className="font-mono text-[11px]">ST SHA-256: {testbedStatus.plc_program.st_sha256 ?? "—"}</div>
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs text-[#64748B]">
+                <div className="font-semibold text-[#0F172A]">
+                  Registered Lab Program: {testbedStatus.plc_program.name}
+                </div>
+                <div className="font-mono text-[11px] break-all">
+                  ST SHA-256: {testbedStatus.plc_program.st_sha256 ?? "—"}
+                </div>
               </div>
             )}
-          </section>
+          </SurfaceCard>
         </div>
 
-        <section className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
+        {/* Recorded Local Evidence */}
+        <SurfaceCard className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold">
+            <h2 className="text-base font-semibold text-[#0F172A]">
               Recorded Local OpenPLC + SimBench Laboratory Evidence
             </h2>
-            <StatusPill
-              tone={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "verified" : "review"}
+            <StatusBadge
+              tone={capabilities?.capabilities.openplc_v4_hosted_execution.available ? "success" : "warning"}
               label={
                 capabilities?.capabilities.openplc_v4_hosted_execution.available
                   ? "Hosted Runner Connected"
@@ -522,41 +492,41 @@ export function PublicDemoLab({ onBackToAuth }: { onBackToAuth: () => void }) {
               }
             />
           </div>
-          <p className="text-xs text-[#94A3B8]">
+          <p className="text-xs text-[#64748B]">
             {capabilities?.capabilities.openplc_v4_hosted_execution.available
               ? "Live OpenPLC v4 sandbox runner is connected."
               : "Hosted cloud OpenPLC execution is currently unprovisioned (returns INCONCLUSIVE for live runs). Below are verified outcomes recorded in the isolated local Docker OpenPLC v4.4.0 + SimBench laboratory."}
           </p>
           <div className="grid gap-3 md:grid-cols-2 text-xs">
-            <div className="rounded border border-[#54D9BB]/30 bg-[#0B111B] p-3 space-y-1">
+            <div className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5]/60 p-3.5 space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#E2E8F0]">Safe Closed-Loop Recovery Run</span>
-                <StatusPill tone="verified" label="RECOMMENDED" />
+                <span className="font-semibold text-[#0F172A]">Safe Closed-Loop Recovery Run</span>
+                <StatusBadge tone="success" label="RECOMMENDED" />
               </div>
-              <div className="font-mono text-[11px] text-[#94A3B8]">
+              <div className="font-mono text-[11px] text-[#475569]">
                 Scenarios: normal_profile, peak_profile, reduced_generation · Policy: [0.94, 1.06] pu, &le; 85% loading
               </div>
-              <div className="text-[#94A3B8]">
+              <div className="text-[#475569]">
                 Verified Ed25519-signed assurance report with advancing PLC heartbeat and Modbus TCP round-trips.
               </div>
             </div>
-            <div className="rounded border border-[#FF7777]/30 bg-[#0B111B] p-3 space-y-1">
+            <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2]/60 p-3.5 space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-[#E2E8F0]">450% Overload Stress &amp; Oscillation Run</span>
-                <StatusPill tone="failed" label="REJECTED" />
+                <span className="font-semibold text-[#0F172A]">450% Overload Stress &amp; Oscillation Run</span>
+                <StatusBadge tone="danger" label="REJECTED" />
               </div>
-              <div className="font-mono text-[11px] text-[#FF7777]">
+              <div className="font-mono text-[11px] text-[#B91C1C]">
                 Findings: POL-VOLT-01, POL-THERM-01, POL-OSC-01
               </div>
-              <div className="text-[#94A3B8]">
+              <div className="text-[#475569]">
                 Policy engine caught transient undervoltage/thermal violations and repeated switching before restoration.
               </div>
             </div>
           </div>
-          <div className="text-[11px] text-[#94A3B8]">
+          <div className="text-[11px] text-[#64748B]">
             Laboratory Limitations: Steady-state AC power flow (SimBench 1-LV-rural1--0-sw) and OpenPLC v4.4.0 sandbox only; does not certify production grid protection or universal PLC hardware compatibility. Human approval is always required.
           </div>
-        </section>
+        </SurfaceCard>
       </main>
     </div>
   );

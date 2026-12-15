@@ -2,9 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Session } from "@supabase/supabase-js";
 import {
   Activity,
-  AlertTriangle,
-  CheckCircle2,
   CheckSquare,
+  ChevronRight,
   Clock,
   Cpu,
   Download,
@@ -22,7 +21,6 @@ import {
   Upload,
   UserPlus,
   X,
-  XCircle,
 } from "lucide-react";
 import {
   Bar,
@@ -36,6 +34,21 @@ import {
 } from "recharts";
 import { API_BASE_URL, BusResult, LineResult, ModelInfo, api } from "./api";
 import { NetworkTopology } from "./NetworkTopology";
+import {
+  AlertBanner,
+  BrandLogo,
+  EmptyState,
+  LabBoundaryBanner,
+  LoadingSkeleton,
+  StatusBadge,
+  SurfaceCard,
+  btnDangerClass,
+  btnPrimaryClass,
+  btnSecondaryClass,
+  inputClass,
+  selectClass,
+  toneFromDecision,
+} from "./components/ui";
 import { supabase } from "./supabaseClient";
 
 type NavKey =
@@ -170,25 +183,7 @@ interface AuditEvent {
 }
 
 function DecisionBadge({ decision }: { decision: string }) {
-  if (decision === "RECOMMENDED") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-[#54D9BB]/40 bg-[#54D9BB]/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#54D9BB]">
-        <CheckCircle2 className="h-3.5 w-3.5" /> RECOMMENDED
-      </span>
-    );
-  }
-  if (decision === "REJECTED") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-[#FF7777]/40 bg-[#FF7777]/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#FF7777]">
-        <XCircle className="h-3.5 w-3.5" /> REJECTED
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-[#E8B35A]/40 bg-[#E8B35A]/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#E8B35A]">
-      <AlertTriangle className="h-3.5 w-3.5" /> {decision || "INCONCLUSIVE"}
-    </span>
-  );
+  return <StatusBadge tone={toneFromDecision(decision)} label={decision || "INCONCLUSIVE"} />;
 }
 
 function ScenarioCharts({ metrics }: { metrics: ScenarioMetric[] }) {
@@ -207,38 +202,52 @@ function ScenarioCharts({ metrics }: { metrics: ScenarioMetric[] }) {
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      <div className="rounded border border-[#263547] bg-[#0B111B] p-3">
-        <div className="mb-2 text-xs font-medium text-[#94A3B8]">
+      <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-4">
+        <div className="mb-2 text-xs font-semibold text-[#0F172A]">
           Post-Control Bus Voltage Envelope (pu) — Policy [0.94, 1.06]
         </div>
         <div className="h-48">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#263547" />
-              <XAxis dataKey="scenario" tick={{ fill: "#94A3B8", fontSize: 10 }} />
-              <YAxis domain={[0.85, 1.12]} tick={{ fill: "#94A3B8", fontSize: 10 }} />
-              <Tooltip contentStyle={{ backgroundColor: "#141F2E", borderColor: "#263547", fontSize: 11 }} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <XAxis dataKey="scenario" tick={{ fill: "#64748B", fontSize: 10 }} />
+              <YAxis domain={[0.85, 1.12]} tick={{ fill: "#64748B", fontSize: 10 }} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: "#FFFFFF",
+                  borderColor: "#E2E8F0",
+                  color: "#0F172A",
+                  fontSize: 11,
+                }}
+              />
               <Legend wrapperStyle={{ fontSize: 11 }} />
-              <Bar dataKey="vmMin" name="Min V (pu)" fill="#54D9BB" />
-              <Bar dataKey="vmMax" name="Max V (pu)" fill="#E8B35A" />
+              <Bar dataKey="vmMin" name="Min V (pu)" fill="#2563EB" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="vmMax" name="Max V (pu)" fill="#0EA5E9" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
       </div>
-      <div className="rounded border border-[#263547] bg-[#0B111B] p-3">
-        <div className="mb-2 text-xs font-medium text-[#94A3B8]">
+      <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-4">
+        <div className="mb-2 text-xs font-semibold text-[#0F172A]">
           Max Line Loading (%) &amp; PLC Action Code — Threshold 85%
         </div>
         <div className="h-48">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#263547" />
-              <XAxis dataKey="scenario" tick={{ fill: "#94A3B8", fontSize: 10 }} />
-              <YAxis tick={{ fill: "#94A3B8", fontSize: 10 }} />
-              <Tooltip contentStyle={{ backgroundColor: "#141F2E", borderColor: "#263547", fontSize: 11 }} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+              <XAxis dataKey="scenario" tick={{ fill: "#64748B", fontSize: 10 }} />
+              <YAxis tick={{ fill: "#64748B", fontSize: 10 }} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: "#FFFFFF",
+                  borderColor: "#E2E8F0",
+                  color: "#0F172A",
+                  fontSize: 11,
+                }}
+              />
               <Legend wrapperStyle={{ fontSize: 11 }} />
-              <Bar dataKey="loadingPct" name="Line Loading (%)" fill="#54D9BB" />
-              <Bar dataKey="actionCode" name="PLC Action Code" fill="#FF7777" />
+              <Bar dataKey="loadingPct" name="Line Loading (%)" fill="#2563EB" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="actionCode" name="PLC Action Code" fill="#D97706" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -341,7 +350,6 @@ export function Dashboard({ session }: { session: Session }) {
       setOnboardingStatus(obStatus);
 
       if (!obStatus.has_membership) {
-        // Attempt auto-completion of preserved signup intent once if no access request exists yet
         const savedRaw = localStorage.getItem("resure_pending_onboarding");
         if (savedRaw && obStatus.access_requests.length === 0) {
           try {
@@ -354,7 +362,8 @@ export function Dashboard({ session }: { session: Session }) {
               org_mode?: "create" | "join";
             };
             if (saved.org_slug) {
-              const ep = saved.org_mode === "join" ? "/api/v1/onboarding/request-access" : "/api/v1/onboarding/register-org";
+              const ep =
+                saved.org_mode === "join" ? "/api/v1/onboarding/request-access" : "/api/v1/onboarding/register-org";
               const body =
                 saved.org_mode === "join"
                   ? {
@@ -403,7 +412,10 @@ export function Dashboard({ session }: { session: Session }) {
         authedFetch<OverviewData>("/api/v1/overview", token),
         authedFetch<{ assets: AssetRecord[] }>("/api/v1/assets", token),
         authedFetch<{ runs: RunRecord[] }>("/api/v1/runs", token),
-        authedFetch<{ pending_artifacts: ArtifactRecord[]; pending_recovery_runs: RunRecord[] }>("/api/v1/approvals/queue", token),
+        authedFetch<{ pending_artifacts: ArtifactRecord[]; pending_recovery_runs: RunRecord[] }>(
+          "/api/v1/approvals/queue",
+          token
+        ),
       ]);
       setOverview(ov);
       setAssets(asRes.assets);
@@ -454,7 +466,10 @@ export function Dashboard({ session }: { session: Session }) {
 
   async function handleCompleteOnboarding(e: React.FormEvent) {
     e.preventDefault();
-    const slug = (onboardOrgSlug || onboardOrgName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const slug = (onboardOrgSlug || onboardOrgName)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
     if (!slug) return;
     setOnboardLoading(true);
     setError(null);
@@ -722,7 +737,9 @@ export function Dashboard({ session }: { session: Session }) {
         body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
       });
       setInviteEmail("");
-      setNotice(`Provisioned ${inviteRole} access for ${res.email}${res.invited_via_email ? " (invitation email sent)" : ""}.`);
+      setNotice(
+        `Provisioned ${inviteRole} access for ${res.email}${res.invited_via_email ? " (invitation email sent)" : ""}.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Member invitation failed.");
     }
@@ -741,59 +758,53 @@ export function Dashboard({ session }: { session: Session }) {
     { key: "settings", label: "Account Settings", icon: <Settings className="h-4 w-4" /> },
   ];
 
+  // Screen 3 & 4: Organization Onboarding / Pending Access / Declined Access
   if (needsOnboarding) {
     const latestReq = onboardingStatus?.access_requests?.[0];
     return (
-      <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0] flex flex-col">
-        <div className="border-b border-[#263547] bg-[#141F2E] px-4 py-1.5 text-center text-[11px] text-[#94A3B8]">
-          Controlled benchmark lab — not connected to a production grid.
-        </div>
+      <div className="min-h-screen bg-[#F5F7FA] text-[#0F172A] flex flex-col">
+        <LabBoundaryBanner />
         <div className="flex-1 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#263547] bg-[#141F2E] p-6 space-y-4 shadow-xl">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-[#54D9BB]" />
-              <span className="font-semibold">ReSure-OT Organization Onboarding</span>
-            </div>
+          <SurfaceCard className="w-full max-w-md p-6 space-y-5 shadow-md">
+            <BrandLogo subtitle="ORGANIZATION ONBOARDING" />
 
             {latestReq?.status === "pending" && (
-              <div className="rounded-lg border border-[#E8B35A]/40 bg-[#E8B35A]/10 p-4 space-y-2 text-xs">
-                <div className="flex items-center gap-2 font-semibold text-[#E8B35A]">
+              <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-[#B45309]">
                   <Clock className="h-4 w-4" /> Pending Organization Access
                 </div>
-                <p className="text-[#E2E8F0]">
+                <p className="text-[#475569]">
                   Your access request for{" "}
-                  <span className="font-mono font-semibold">
+                  <span className="font-mono font-semibold text-[#0F172A]">
                     {latestReq.organization?.name || latestReq.organization?.slug || latestReq.org_id}
                   </span>{" "}
                   is awaiting administrator approval.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => void loadAll()}
-                  className="inline-flex items-center gap-1.5 rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5 text-xs text-[#54D9BB]"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" /> Check Approval Status
+                <button type="button" onClick={() => void loadAll()} className={btnSecondaryClass}>
+                  <RefreshCw className="h-3.5 w-3.5 text-[#2563EB]" /> Check Approval Status
                 </button>
               </div>
             )}
 
             {latestReq?.status === "rejected" && (
-              <div className="rounded-lg border border-[#FF7777]/40 bg-[#FF7777]/10 p-4 space-y-1 text-xs">
-                <div className="font-semibold text-[#FF7777]">Organization Access Request Declined</div>
-                <p className="text-[#94A3B8]">
+              <AlertBanner tone="error">
+                <div className="font-semibold">Organization Access Request Declined</div>
+                <div className="mt-0.5 font-normal">
                   Rationale: {latestReq.review_rationale || "Declined by organization administrator."}
-                </p>
-              </div>
+                </div>
+              </AlertBanner>
             )}
 
             {(!latestReq || latestReq.status === "rejected") && (
-              <form onSubmit={(e) => void handleCompleteOnboarding(e)} className="space-y-3">
+              <form onSubmit={(e) => void handleCompleteOnboarding(e)} className="space-y-3 border-t border-[#E2E8F0] pt-4">
                 <div className="flex gap-2 text-xs">
                   <button
                     type="button"
                     onClick={() => setOnboardMode("create")}
-                    className={`flex-1 rounded border py-1.5 ${
-                      onboardMode === "create" ? "border-[#54D9BB] bg-[#54D9BB]/10 text-[#54D9BB]" : "border-[#263547] text-[#94A3B8]"
+                    className={`flex-1 rounded-lg border py-1.5 font-semibold ${
+                      onboardMode === "create"
+                        ? "border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]"
+                        : "border-[#E2E8F0] bg-[#FFFFFF] text-[#64748B]"
                     }`}
                   >
                     Create Private Org
@@ -801,14 +812,16 @@ export function Dashboard({ session }: { session: Session }) {
                   <button
                     type="button"
                     onClick={() => setOnboardMode("join")}
-                    className={`flex-1 rounded border py-1.5 ${
-                      onboardMode === "join" ? "border-[#54D9BB] bg-[#54D9BB]/10 text-[#54D9BB]" : "border-[#263547] text-[#94A3B8]"
+                    className={`flex-1 rounded-lg border py-1.5 font-semibold ${
+                      onboardMode === "join"
+                        ? "border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]"
+                        : "border-[#E2E8F0] bg-[#FFFFFF] text-[#64748B]"
                     }`}
                   >
                     Request Org Access
                   </button>
                 </div>
-                {error && <div className="text-xs text-[#FF7777]">{error}</div>}
+                {error && <AlertBanner tone="error">{error}</AlertBanner>}
                 {onboardMode === "create" ? (
                   <input
                     type="text"
@@ -816,7 +829,7 @@ export function Dashboard({ session }: { session: Session }) {
                     value={onboardOrgName}
                     onChange={(e) => setOnboardOrgName(e.target.value)}
                     placeholder="Private Laboratory Organization Name"
-                    className="w-full rounded border border-[#263547] bg-[#0B111B] px-3 py-2 text-sm"
+                    className={inputClass}
                   />
                 ) : (
                   <input
@@ -825,14 +838,10 @@ export function Dashboard({ session }: { session: Session }) {
                     value={onboardOrgSlug}
                     onChange={(e) => setOnboardOrgSlug(e.target.value)}
                     placeholder="Existing Organization Slug (e.g. resure-lab-a)"
-                    className="w-full rounded border border-[#263547] bg-[#0B111B] px-3 py-2 text-sm"
+                    className={inputClass}
                   />
                 )}
-                <button
-                  type="submit"
-                  disabled={onboardLoading}
-                  className="w-full rounded-md bg-[#54D9BB] py-2 text-xs font-semibold text-[#0B111B]"
-                >
+                <button type="submit" disabled={onboardLoading} className={`w-full ${btnPrimaryClass}`}>
                   {onboardLoading
                     ? "Submitting..."
                     : onboardMode === "create"
@@ -845,11 +854,11 @@ export function Dashboard({ session }: { session: Session }) {
             <button
               type="button"
               onClick={() => void supabase?.auth.signOut()}
-              className="w-full text-center text-xs text-[#94A3B8] hover:text-[#E2E8F0]"
+              className="w-full text-center text-xs font-medium text-[#64748B] hover:text-[#0F172A]"
             >
               Sign Out
             </button>
-          </div>
+          </SurfaceCard>
         </div>
       </div>
     );
@@ -859,56 +868,68 @@ export function Dashboard({ session }: { session: Session }) {
     (liveRunResult?.cosim_results as ScenarioMetric[] | undefined) ||
     liveRunResult?.report_payload?.scenario_metrics ||
     [];
+  const activeNavLabel = navItems.find((i) => i.key === nav)?.label || "Workspace";
 
   return (
-    <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0] flex flex-col">
-      <div className="border-b border-[#263547] bg-[#141F2E] px-4 py-1.5 text-center text-[11px] text-[#94A3B8]">
-        Controlled benchmark lab — not connected to a production grid.
-      </div>
+    <div className="min-h-screen bg-[#F5F7FA] text-[#0F172A] flex flex-col">
+      <LabBoundaryBanner />
 
-      <div className="flex flex-1">
-        {/* Sidebar */}
+      <div className="flex flex-1 min-w-0">
+        {/* Mobile Backdrop */}
+        {mobileNavOpen && (
+          <div
+            className="fixed inset-0 z-30 bg-[#0F172A]/25 lg:hidden"
+            onClick={() => setMobileNavOpen(false)}
+          />
+        )}
+
+        {/* Branded White Sidebar */}
         <aside
           className={`${
-            mobileNavOpen ? "fixed inset-y-0 left-0 z-40 block" : "hidden"
-          } w-64 shrink-0 border-r border-[#263547] bg-[#141F2E] p-4 lg:block`}
+            mobileNavOpen ? "fixed inset-y-0 left-0 z-40 flex" : "hidden"
+          } w-64 shrink-0 flex-col border-r border-[#E2E8F0] bg-[#FFFFFF] p-4 lg:flex`}
         >
-          <div className="flex items-center justify-between pb-6">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-[#54D9BB]" />
-              <span className="font-semibold tracking-tight">ReSure-OT</span>
-            </div>
-            <button type="button" onClick={() => setMobileNavOpen(false)} className="lg:hidden text-[#94A3B8]">
+          <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-4 mb-4">
+            <BrandLogo />
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              className="lg:hidden rounded-lg p-1 text-[#64748B] hover:bg-[#F5F7FA]"
+              aria-label="Close navigation"
+            >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          <nav className="space-y-1">
-            {navItems.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => {
-                  setNav(item.key);
-                  setMobileNavOpen(false);
-                }}
-                className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium ${
-                  nav === item.key
-                    ? "bg-[#54D9BB]/15 text-[#54D9BB] border border-[#54D9BB]/30"
-                    : "text-[#94A3B8] hover:bg-[#0B111B]/50 hover:text-[#E2E8F0]"
-                }`}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            ))}
+          <nav className="flex-1 space-y-1">
+            {navItems.map((item) => {
+              const active = nav === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    setNav(item.key);
+                    setMobileNavOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                    active
+                      ? "bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]"
+                      : "text-[#64748B] hover:bg-[#F5F7FA] hover:text-[#0F172A]"
+                  }`}
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
           </nav>
 
-          <div className="mt-8 border-t border-[#263547] pt-4">
+          <div className="mt-6 border-t border-[#E2E8F0] pt-4">
             <button
               type="button"
               onClick={() => void supabase?.auth.signOut()}
-              className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium text-[#FF7777] hover:bg-[#FF7777]/10"
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
             >
               <LogOut className="h-4 w-4" />
               Logout
@@ -918,30 +939,39 @@ export function Dashboard({ session }: { session: Session }) {
 
         {/* Main Workspace */}
         <div className="flex-1 flex flex-col min-w-0">
-          <header className="flex items-center justify-between border-b border-[#263547] bg-[#0B111B] px-6 py-3.5">
-            <div className="flex items-center gap-3">
-              <button type="button" onClick={() => setMobileNavOpen(true)} className="lg:hidden text-[#E2E8F0]">
-                <Menu className="h-5 w-5" />
+          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#FFFFFF] px-4 sm:px-6 py-3.5">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(true)}
+                className="lg:hidden rounded-lg border border-[#E2E8F0] p-1.5 text-[#0F172A] hover:bg-[#F5F7FA]"
+                aria-label="Open navigation"
+              >
+                <Menu className="h-4 w-4" />
               </button>
-              <h2 className="text-sm font-semibold">{navItems.find((i) => i.key === nav)?.label}</h2>
+              <div className="flex items-center gap-1.5 text-xs text-[#64748B] min-w-0">
+                <span className="hidden sm:inline">Workspace</span>
+                <ChevronRight className="hidden sm:inline h-3.5 w-3.5 text-[#94A3B8]" />
+                <h2 className="truncate text-sm font-semibold text-[#0F172A]">{activeNavLabel}</h2>
+              </div>
             </div>
-            <div className="text-xs text-[#94A3B8]">
-              {member?.email} · <span className="font-mono text-[#54D9BB]">{member?.role}</span>
+            <div className="flex items-center gap-2 text-xs text-[#64748B] min-w-0">
+              <span className="truncate max-w-[180px] sm:max-w-none font-medium text-[#0F172A]">
+                {member?.email}
+              </span>
+              {member?.role && <StatusBadge tone="info" label={member.role} showIcon={false} />}
             </div>
           </header>
 
-          <main className="flex-1 p-6 space-y-5 overflow-auto">
-            {error && (
-              <div className="rounded border border-[#FF7777]/40 bg-[#FF7777]/10 p-3 text-xs text-[#FF7777]">{error}</div>
-            )}
-            {notice && (
-              <div className="rounded border border-[#54D9BB]/40 bg-[#54D9BB]/10 p-3 text-xs text-[#54D9BB]">{notice}</div>
-            )}
-            {loading && <div className="text-xs text-[#94A3B8]">Loading organization data...</div>}
+          <main className="flex-1 p-4 sm:p-6 space-y-5 overflow-x-hidden">
+            {error && <AlertBanner tone="error">{error}</AlertBanner>}
+            {notice && <AlertBanner tone="success">{notice}</AlertBanner>}
+            {loading && <LoadingSkeleton />}
 
+            {/* 5. Recovery Overview */}
             {!loading && nav === "overview" && overview && (
               <div className="space-y-6">
-                <div className="grid gap-4 sm:grid-cols-5">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
                   {[
                     ["Registered Assets", overview.counts.assets],
                     ["Vault Backups", overview.counts.artifacts],
@@ -949,54 +979,76 @@ export function Dashboard({ session }: { session: Session }) {
                     ["Pending Reviews", overview.counts.pending_reviews],
                     ["Assurance Runs", overview.counts.validation_runs],
                   ].map(([lbl, val]) => (
-                    <div key={String(lbl)} className="rounded-lg border border-[#263547] bg-[#141F2E] p-4">
-                      <div className="text-xs text-[#94A3B8]">{lbl}</div>
-                      <div className="mt-1 text-2xl font-bold font-mono text-[#E2E8F0]">{val}</div>
-                    </div>
+                    <SurfaceCard key={String(lbl)} className="p-4">
+                      <div className="text-xs font-medium text-[#64748B]">{lbl}</div>
+                      <div className="mt-1.5 text-2xl font-bold font-mono text-[#0F172A]">{val}</div>
+                    </SurfaceCard>
                   ))}
                 </div>
-                <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
-                  <h3 className="text-sm font-semibold">Recent Recovery Assurance Runs</h3>
+
+                <SurfaceCard className="p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-[#0F172A]">Recent Recovery Assurance Runs</h3>
+                    <span className="text-xs text-[#64748B]">{overview.recent_runs.length} shown</span>
+                  </div>
                   {overview.recent_runs.length === 0 ? (
-                    <p className="text-xs text-[#94A3B8]">No validation runs recorded yet.</p>
+                    <EmptyState
+                      icon={<Activity className="h-5 w-5" />}
+                      title="No validation runs recorded yet"
+                      description="Register an asset, upload a backup in Backup Vault, and execute a run in Recovery Assurance."
+                    />
                   ) : (
-                    overview.recent_runs.map((r) => (
-                      <div key={r.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                        <span className="font-mono">{r.id}</span>
-                        <DecisionBadge decision={r.decision} />
-                      </div>
-                    ))
+                    <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0]">
+                      {overview.recent_runs.map((r) => (
+                        <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 bg-[#FFFFFF] px-4 py-3 text-xs">
+                          <span className="font-mono text-[#0F172A] break-all">{r.id}</span>
+                          <DecisionBadge decision={r.decision} />
+                        </div>
+                      ))}
+                    </div>
                   )}
-                </div>
+                </SurfaceCard>
               </div>
             )}
 
+            {/* 6. Asset Management */}
             {!loading && nav === "assets" && (
-              <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
-                <h3 className="text-sm font-semibold">Organization Industrial Assets</h3>
+              <SurfaceCard className="p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F172A]">Organization Industrial Assets</h3>
+                  <p className="mt-0.5 text-xs text-[#64748B]">
+                    Manage PLC assets bound to your organization&apos;s backup vault and baseline history.
+                  </p>
+                </div>
                 {["engineer", "admin"].includes(member?.role || "") && (
-                  <form onSubmit={(e) => void handleCreateAsset(e)} className="flex gap-2 max-w-md">
+                  <form onSubmit={(e) => void handleCreateAsset(e)} className="flex flex-wrap gap-2 max-w-lg">
                     <input
                       type="text"
                       value={newAssetLabel}
                       onChange={(e) => setNewAssetLabel(e.target.value)}
                       placeholder="New asset label (e.g. Feeder-LV-01)"
-                      className="flex-1 rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5 text-xs"
+                      className={`flex-1 min-w-[200px] ${inputClass}`}
                     />
-                    <button type="submit" className="inline-flex items-center gap-1 rounded bg-[#54D9BB] px-3 py-1.5 text-xs font-semibold text-[#0B111B]">
+                    <button type="submit" className={btnPrimaryClass}>
                       <Plus className="h-3.5 w-3.5" /> Register
                     </button>
                   </form>
                 )}
-                <div className="space-y-2">
-                  {assets.length === 0 ? (
-                    <p className="text-xs text-[#94A3B8]">No industrial assets registered yet.</p>
-                  ) : (
-                    assets.map((a) => (
-                      <div key={a.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                {assets.length === 0 ? (
+                  <EmptyState
+                    icon={<Cpu className="h-5 w-5" />}
+                    title="No industrial assets registered yet"
+                    description="Register your first OpenPLC v4 laboratory asset above to begin managing backups."
+                  />
+                ) : (
+                  <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0]">
+                    {assets.map((a) => (
+                      <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 bg-[#FFFFFF] px-4 py-3 text-xs">
                         <div>
-                          <div className="font-semibold">{a.label}</div>
-                          <div className="font-mono text-[11px] text-[#94A3B8]">{a.adapter_type} · {a.runtime_version}</div>
+                          <div className="font-semibold text-[#0F172A]">{a.label}</div>
+                          <div className="font-mono text-[11px] text-[#64748B]">
+                            {a.adapter_type} · {a.runtime_version}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -1004,103 +1056,128 @@ export function Dashboard({ session }: { session: Session }) {
                             setSelectedAssetId(a.id);
                             void loadAll(a.id);
                           }}
-                          className="rounded border border-[#263547] px-2.5 py-1 text-[11px] text-[#54D9BB]"
+                          className={selectedAssetId === a.id ? btnPrimaryClass : btnSecondaryClass}
                         >
                           {selectedAssetId === a.id ? "Selected" : "Select"}
                         </button>
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
+                    ))}
+                  </div>
+                )}
+              </SurfaceCard>
             )}
 
+            {/* 7. Backup Vault */}
             {!loading && nav === "vault" && (
               <div className="space-y-5">
                 {["engineer", "admin"].includes(member?.role || "") && (
-                  <form onSubmit={(e) => void handleUploadBackup(e)} className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
-                    <h3 className="text-sm font-semibold">Upload OpenPLC v4 Backup Artifact</h3>
-                    <div className="grid gap-3 sm:grid-cols-3 text-xs">
-                      <select
-                        value={selectedAssetId}
-                        onChange={(e) => {
-                          setSelectedAssetId(e.target.value);
-                          void loadAll(e.target.value);
-                        }}
-                        className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5"
-                      >
-                        {assets.map((a) => (
-                          <option key={a.id} value={a.id}>{a.label}</option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        value={versionLabel}
-                        onChange={(e) => setVersionLabel(e.target.value)}
-                        placeholder="Version label"
-                        className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5"
-                      />
-                      <input
-                        type="file"
-                        accept=".zip"
-                        onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                        className="rounded border border-[#263547] bg-[#0B111B] px-2 py-1"
-                      />
-                    </div>
-                    <button type="submit" disabled={!selectedAssetId || !uploadFile} className="inline-flex items-center gap-1.5 rounded bg-[#54D9BB] px-4 py-1.5 text-xs font-semibold text-[#0B111B] disabled:opacity-50">
-                      <Upload className="h-3.5 w-3.5" /> Upload &amp; Sign Manifest
-                    </button>
-                  </form>
+                  <SurfaceCard className="p-5 space-y-3">
+                    <h3 className="text-sm font-semibold text-[#0F172A]">Upload OpenPLC v4 Backup Artifact</h3>
+                    <form onSubmit={(e) => void handleUploadBackup(e)} className="space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-3 text-xs">
+                        <select
+                          value={selectedAssetId}
+                          onChange={(e) => {
+                            setSelectedAssetId(e.target.value);
+                            void loadAll(e.target.value);
+                          }}
+                          className={selectClass}
+                        >
+                          {assets.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={versionLabel}
+                          onChange={(e) => setVersionLabel(e.target.value)}
+                          placeholder="Version label"
+                          className={inputClass}
+                        />
+                        <input
+                          type="file"
+                          accept=".zip"
+                          onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                          className="w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A]"
+                        />
+                      </div>
+                      <button type="submit" disabled={!selectedAssetId || !uploadFile} className={btnPrimaryClass}>
+                        <Upload className="h-3.5 w-3.5" /> Upload &amp; Sign Manifest
+                      </button>
+                    </form>
+                  </SurfaceCard>
                 )}
 
-                <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
-                  <h3 className="text-sm font-semibold">Backup Version History</h3>
+                <SurfaceCard className="p-5 space-y-3">
+                  <h3 className="text-sm font-semibold text-[#0F172A]">Backup Version History</h3>
                   {artifacts.length === 0 ? (
-                    <p className="text-xs text-[#94A3B8]">No backup artifacts uploaded for the selected asset.</p>
+                    <EmptyState
+                      icon={<FolderLock className="h-5 w-5" />}
+                      title="No backup artifacts uploaded for the selected asset"
+                      description="Upload an OpenPLC v4 .zip deployment bundle above to inspect structure and sign its manifest."
+                    />
                   ) : (
-                    artifacts.map((art) => (
-                      <div key={art.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                        <div>
-                          <div className="font-semibold">
-                            {art.version_label} · <span className="font-mono text-[#E8B35A]">{art.state}</span> ·{" "}
-                            <span className="font-mono text-[11px] text-[#94A3B8]">
-                              {art.inspection_json?.completeness_status || "UNINSPECTED"}
-                            </span>
+                    <div className="space-y-2.5">
+                      {artifacts.map((art) => (
+                        <div
+                          key={art.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 font-semibold text-[#0F172A]">
+                              <span>{art.version_label}</span>
+                              <StatusBadge tone={toneFromDecision(art.state)} label={art.state} showIcon={false} />
+                              <span className="font-mono text-[11px] text-[#64748B]">
+                                {art.inspection_json?.completeness_status || "UNINSPECTED"}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[11px] text-[#64748B] break-all">sha256: {art.sha256}</div>
                           </div>
-                          <div className="font-mono text-[11px] text-[#94A3B8]">sha256: {art.sha256}</div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadArtifact(art.id, art.version_label)}
+                              className={btnSecondaryClass}
+                            >
+                              <Download className="h-3.5 w-3.5" /> Download
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleCompareWithBaseline(art.id)}
+                              className={btnSecondaryClass}
+                            >
+                              Compare Baseline
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleDownloadArtifact(art.id, art.version_label)}
-                            className="inline-flex items-center gap-1 rounded border border-[#263547] px-2.5 py-1 text-[#E2E8F0]"
-                          >
-                            <Download className="h-3 w-3" /> Download
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleCompareWithBaseline(art.id)}
-                            className="rounded border border-[#263547] px-2.5 py-1 text-[#54D9BB]"
-                          >
-                            Compare Baseline
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                  {compareResult && (
-                    <div className="rounded border border-[#263547] bg-[#0B111B] p-3 font-mono text-[11px] text-[#94A3B8]">
-                      <div>I/O Changes: {compareResult.semantic_io_changes.length}</div>
-                      <pre className="mt-2 max-h-36 overflow-auto text-[#E2E8F0]">{compareResult.st_unified_diff.join("\n") || "No ST diff"}</pre>
+                      ))}
                     </div>
                   )}
-                </div>
+                  {compareResult && (
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 font-mono text-[11px] text-[#475569]">
+                      <div className="font-semibold text-[#0F172A]">
+                        I/O Changes: {compareResult.semantic_io_changes.length}
+                      </div>
+                      <pre className="mt-2 max-h-40 overflow-auto rounded bg-[#FFFFFF] p-2.5 border border-[#E2E8F0] text-[#0F172A]">
+                        {compareResult.st_unified_diff.join("\n") || "No ST diff"}
+                      </pre>
+                    </div>
+                  )}
+                </SurfaceCard>
               </div>
             )}
 
+            {/* 8. Recovery Assurance */}
             {!loading && nav === "assurance" && (
-              <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
-                <h3 className="text-sm font-semibold">Guided Recovery Assurance Workspace</h3>
+              <SurfaceCard className="p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F172A]">Guided Recovery Assurance Workspace</h3>
+                  <p className="mt-0.5 text-xs text-[#64748B]">
+                    Validate cryptographic trust, completeness, baseline diff, and OpenPLC + SimBench behaviour.
+                  </p>
+                </div>
                 <div className="grid gap-3 sm:grid-cols-3 text-xs">
                   <select
                     value={selectedAssetId}
@@ -1108,27 +1185,31 @@ export function Dashboard({ session }: { session: Session }) {
                       setSelectedAssetId(e.target.value);
                       void loadAll(e.target.value);
                     }}
-                    className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5"
+                    className={selectClass}
                   >
                     {assets.map((a) => (
-                      <option key={a.id} value={a.id}>{a.label}</option>
+                      <option key={a.id} value={a.id}>
+                        {a.label}
+                      </option>
                     ))}
                   </select>
                   <select
                     value={selectedArtifactId}
                     onChange={(e) => setSelectedArtifactId(e.target.value)}
-                    className="rounded border border-[#263547] bg-[#0B111B] px-2.5 py-1.5"
+                    className={selectClass}
                   >
                     {artifacts.length === 0 && <option value="">No backups for asset</option>}
                     {artifacts.map((a) => (
-                      <option key={a.id} value={a.id}>{a.version_label} ({a.state})</option>
+                      <option key={a.id} value={a.id}>
+                        {a.version_label} ({a.state})
+                      </option>
                     ))}
                   </select>
                   <button
                     type="button"
                     disabled={runningAssurance || !selectedArtifactId}
                     onClick={() => void handleRunAssurance(selectedArtifactId)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded bg-[#54D9BB] px-4 py-1.5 font-semibold text-[#0B111B] disabled:opacity-50"
+                    className={btnPrimaryClass}
                   >
                     <Play className="h-3.5 w-3.5" />
                     {runningAssurance ? "Executing Pipeline..." : "Execute Assurance Run"}
@@ -1136,134 +1217,152 @@ export function Dashboard({ session }: { session: Session }) {
                 </div>
 
                 {liveRunResult && (
-                  <div className="space-y-4 rounded border border-[#263547] bg-[#0B111B] p-4">
+                  <div className="space-y-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-xs text-[#94A3B8]">run_id: {liveRunResult.run_id}</span>
+                      <span className="font-mono text-xs text-[#64748B]">run_id: {liveRunResult.run_id}</span>
                       <DecisionBadge decision={liveRunResult.decision} />
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {liveRunResult.stages.map((s) => (
-                        <span key={s.stage} className="rounded border border-[#263547] px-2 py-0.5 font-mono text-[11px]">
-                          {s.stage}: {s.status}
-                        </span>
+                        <StatusBadge
+                          key={s.stage}
+                          tone={s.status === "passed" ? "success" : s.status === "inconclusive" ? "warning" : "danger"}
+                          label={`${s.stage}: ${s.status}`}
+                          showIcon={false}
+                        />
                       ))}
                     </div>
                     <ScenarioCharts metrics={activeChartMetrics} />
                     {liveRunResult.findings.map((f, idx) => (
-                      <div key={idx} className="rounded border border-[#E8B35A]/30 bg-[#141F2E] p-3 text-xs space-y-1">
-                        <div className="text-[#E8B35A]">
+                      <div key={idx} className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs space-y-1">
+                        <div className="text-[#B45309] font-medium">
                           <span className="font-mono font-semibold">{f.check_id}:</span> {f.message}
                         </div>
-                        {f.remedy_text && <div className="text-[#94A3B8]">Recommendation: {f.remedy_text}</div>}
+                        {f.remedy_text && <div className="text-[#475569]">Recommendation: {f.remedy_text}</div>}
                       </div>
                     ))}
                   </div>
                 )}
 
                 {modelInfo && (
-                  <div className="space-y-2 text-xs text-[#94A3B8]">
+                  <div className="space-y-2 text-xs text-[#64748B]">
                     <div>
-                      Benchmark Grid: <span className="font-mono text-[#E2E8F0]">{modelInfo.model_id}</span> ({modelInfo.buses} buses, {modelInfo.lines} lines)
+                      Benchmark Grid: <span className="font-mono font-semibold text-[#0F172A]">{modelInfo.model_id}</span> (
+                      {modelInfo.buses} buses, {modelInfo.lines} lines)
                     </div>
                     <NetworkTopology buses={topology.buses} lines={topology.lines} />
                   </div>
                 )}
-              </div>
+              </SurfaceCard>
             )}
 
+            {/* 9. Reports */}
             {!loading && nav === "reports" && (
-              <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-4">
-                <h3 className="text-sm font-semibold">Signed Assurance Reports</h3>
+              <SurfaceCard className="p-5 space-y-4">
+                <h3 className="text-sm font-semibold text-[#0F172A]">Signed Assurance Reports</h3>
                 {runs.length === 0 ? (
-                  <p className="text-xs text-[#94A3B8]">No assurance reports available yet.</p>
+                  <EmptyState
+                    icon={<FileText className="h-5 w-5" />}
+                    title="No assurance reports available yet"
+                    description="Execute a recovery assurance run to generate an Ed25519-signed report."
+                  />
                 ) : (
-                  runs.map((r) => (
-                    <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
-                      <div>
-                        <div className="font-mono">{r.id}</div>
-                        <div className="mt-1 flex items-center gap-2 text-[11px] text-[#94A3B8]">
-                          <DecisionBadge decision={r.decision} />
-                          <span>Policy: {r.policy_version}</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleViewReport(r.id)}
-                        className="inline-flex items-center gap-1 rounded border border-[#263547] px-2.5 py-1 text-[#54D9BB]"
+                  <div className="space-y-2.5">
+                    {runs.map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs"
                       >
-                        <FileText className="h-3.5 w-3.5" /> Inspect Signed Report
-                      </button>
-                    </div>
-                  ))
+                        <div className="min-w-0">
+                          <div className="font-mono font-medium text-[#0F172A] break-all">{r.id}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
+                            <DecisionBadge decision={r.decision} />
+                            <span>Policy: {r.policy_version}</span>
+                          </div>
+                        </div>
+                        <button type="button" onClick={() => void handleViewReport(r.id)} className={btnSecondaryClass}>
+                          <FileText className="h-3.5 w-3.5 text-[#2563EB]" /> Inspect Signed Report
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
 
                 {selectedReportDetail && (
-                  <div className="space-y-3 rounded border border-[#263547] bg-[#0B111B] p-4">
+                  <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-mono text-xs">
-                        Report Hash: <span className="text-[#54D9BB]">{selectedReportDetail.report.report_hash}</span>
+                      <div className="font-mono text-xs text-[#64748B] break-all">
+                        Report Hash: <span className="font-semibold text-[#0F172A]">{selectedReportDetail.report.report_hash}</span>
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={() => void handleVerifySignedReport(selectedReportDetail.report)}
-                          className="inline-flex items-center gap-1 rounded border border-[#54D9BB]/40 bg-[#54D9BB]/10 px-3 py-1 text-xs font-medium text-[#54D9BB]"
+                          className={btnSecondaryClass}
                         >
-                          <ShieldCheck className="h-3.5 w-3.5" /> Verify Signature
+                          <ShieldCheck className="h-3.5 w-3.5 text-[#2563EB]" /> Verify Signature
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDownloadSignedReport(selectedReportDetail.report)}
-                          className="inline-flex items-center gap-1 rounded bg-[#54D9BB] px-3 py-1 text-xs font-semibold text-[#0B111B]"
+                          className={btnPrimaryClass}
                         >
                           <Download className="h-3.5 w-3.5" /> Download Signed JSON
                         </button>
                       </div>
                     </div>
                     {reportVerifyResult && (
-                      <div
-                        className={`rounded border p-2.5 text-xs ${
-                          reportVerifyResult.valid
-                            ? "border-[#54D9BB]/40 bg-[#54D9BB]/10 text-[#54D9BB]"
-                            : "border-[#FF7777]/40 bg-[#FF7777]/10 text-[#FF7777]"
-                        }`}
-                      >
+                      <AlertBanner tone={reportVerifyResult.valid ? "success" : "error"}>
                         {reportVerifyResult.message}
-                      </div>
+                      </AlertBanner>
                     )}
                     <ScenarioCharts metrics={selectedReportDetail.report.report_json?.scenario_metrics || []} />
-                    <pre className="max-h-64 overflow-auto rounded border border-[#263547] bg-[#141F2E] p-3 font-mono text-[11px]">
+                    <pre className="max-h-64 overflow-auto rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-3 font-mono text-[11px] text-[#0F172A]">
                       {JSON.stringify(selectedReportDetail.report, null, 2)}
                     </pre>
                   </div>
                 )}
-              </div>
+              </SurfaceCard>
             )}
 
+            {/* 10. Approval Queue */}
             {!loading && nav === "approvals" && (
               <div className="space-y-5">
-                <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
-                  <h3 className="text-sm font-semibold">Pending Artifact Reviews</h3>
+                <SurfaceCard className="p-5 space-y-3">
+                  <h3 className="text-sm font-semibold text-[#0F172A]">Pending Artifact Reviews</h3>
                   {queue.pending_artifacts.length === 0 ? (
-                    <p className="text-xs text-[#94A3B8]">No artifacts awaiting review.</p>
+                    <EmptyState
+                      icon={<CheckSquare className="h-5 w-5" />}
+                      title="No artifacts awaiting review"
+                      description="Uploaded candidate backups awaiting baseline approval will appear here."
+                    />
                   ) : (
                     queue.pending_artifacts.map((art) => (
-                      <div key={art.id} className="space-y-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                      <div key={art.id} className="space-y-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span>{art.version_label} ({art.sha256.slice(0, 12)}...)</span>
+                          <span className="font-semibold text-[#0F172A]">
+                            {art.version_label}{" "}
+                            <span className="font-mono font-normal text-[#64748B]">({art.sha256.slice(0, 12)}...)</span>
+                          </span>
                           {["reviewer", "approver", "admin"].includes(member?.role || "") && (
                             <div className="flex gap-2">
                               <button
                                 type="button"
-                                onClick={() => void handleApproveArtifact(art.id, "approved", ["approver", "admin"].includes(member?.role || ""))}
-                                className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
+                                onClick={() =>
+                                  void handleApproveArtifact(
+                                    art.id,
+                                    "approved",
+                                    ["approver", "admin"].includes(member?.role || "")
+                                  )
+                                }
+                                className={btnPrimaryClass}
                               >
                                 Approve
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleApproveArtifact(art.id, "rejected", false)}
-                                className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
+                                className={btnDangerClass}
                               >
                                 Reject
                               </button>
@@ -1276,36 +1375,42 @@ export function Dashboard({ session }: { session: Session }) {
                             value={rationaleMap[art.id] || ""}
                             onChange={(e) => setRationaleMap({ ...rationaleMap, [art.id]: e.target.value })}
                             placeholder="Required review rationale (e.g. Verified ST & I/O contract matches feeder baseline)"
-                            className="w-full rounded border border-[#263547] bg-[#141F2E] px-2.5 py-1.5 text-xs"
+                            className={inputClass}
                           />
                         )}
                       </div>
                     ))
                   )}
-                </div>
+                </SurfaceCard>
 
-                <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3">
-                  <h3 className="text-sm font-semibold">RECOMMENDED Runs Awaiting Human Recovery Decision</h3>
+                <SurfaceCard className="p-5 space-y-3">
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
+                    RECOMMENDED Runs Awaiting Human Recovery Decision
+                  </h3>
                   {queue.pending_recovery_runs.length === 0 ? (
-                    <p className="text-xs text-[#94A3B8]">No recovery runs awaiting decision.</p>
+                    <EmptyState
+                      icon={<ShieldCheck className="h-5 w-5" />}
+                      title="No recovery runs awaiting decision"
+                      description="Completed RECOMMENDED assurance runs pending independent approver sign-off will appear here."
+                    />
                   ) : (
                     queue.pending_recovery_runs.map((r) => (
-                      <div key={r.id} className="space-y-2 rounded border border-[#263547] bg-[#0B111B] p-3 text-xs">
+                      <div key={r.id} className="space-y-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono">{r.id}</span>
+                          <span className="font-mono font-medium text-[#0F172A] break-all">{r.id}</span>
                           {["approver", "admin"].includes(member?.role || "") && (
                             <div className="flex gap-2">
                               <button
                                 type="button"
                                 onClick={() => void handleRecoveryDecision(r.id, "approved_for_reviewed_recovery")}
-                                className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
+                                className={btnPrimaryClass}
                               >
                                 Approve Recovery
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleRecoveryDecision(r.id, "declined")}
-                                className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
+                                className={btnDangerClass}
                               >
                                 Decline
                               </button>
@@ -1318,82 +1423,112 @@ export function Dashboard({ session }: { session: Session }) {
                             value={rationaleMap[r.id] || ""}
                             onChange={(e) => setRationaleMap({ ...rationaleMap, [r.id]: e.target.value })}
                             placeholder="Required recovery rationale (e.g. Policy envelope & signed report verified)"
-                            className="w-full rounded border border-[#263547] bg-[#141F2E] px-2.5 py-1.5 text-xs"
+                            className={inputClass}
                           />
                         )}
                       </div>
                     ))
                   )}
-                </div>
+                </SurfaceCard>
               </div>
             )}
 
+            {/* 11. Audit Logs */}
             {!loading && nav === "audit" && (
-              <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-2">
-                <h3 className="text-sm font-semibold">Tamper-Evident Organization Audit Trail</h3>
-                {auditEvents.map((ev) => (
-                  <div key={ev.id} className="flex items-center justify-between rounded border border-[#263547] bg-[#0B111B] px-3 py-2 font-mono text-[11px]">
-                    <span>{ev.action} ({ev.resource_type})</span>
-                    <span className="text-[#54D9BB]">{ev.outcome}</span>
+              <SurfaceCard className="p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-[#0F172A]">Tamper-Evident Organization Audit Trail</h3>
+                {auditEvents.length === 0 ? (
+                  <EmptyState
+                    icon={<History className="h-5 w-5" />}
+                    title="No audit events recorded"
+                    description="Organization authentication, upload, and approval events are logged here."
+                  />
+                ) : (
+                  <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0]">
+                    {auditEvents.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-[#FFFFFF] px-4 py-2.5 font-mono text-[11px]"
+                      >
+                        <span className="text-[#0F172A]">
+                          {ev.action} <span className="text-[#64748B]">({ev.resource_type})</span>
+                        </span>
+                        <StatusBadge tone={toneFromDecision(ev.outcome)} label={ev.outcome} showIcon={false} />
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                )}
+              </SurfaceCard>
             )}
 
+            {/* 12. Account Settings */}
             {!loading && nav === "settings" && (
               <div className="space-y-5">
-                <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3 text-xs">
-                  <h3 className="text-sm font-semibold">Account Settings</h3>
-                  <div>Email: <span className="font-mono">{member?.email}</span></div>
-                  <div>Organization ID: <span className="font-mono">{member?.org_id}</span></div>
-                  <div>Assigned Role: <span className="font-mono text-[#54D9BB]">{member?.role}</span></div>
-                </div>
+                <SurfaceCard className="p-5 space-y-3 text-xs">
+                  <h3 className="text-sm font-semibold text-[#0F172A]">Account Settings</h3>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                      <div className="text-[#64748B]">Work Email</div>
+                      <div className="mt-1 font-mono font-medium text-[#0F172A] break-all">{member?.email}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                      <div className="text-[#64748B]">Organization ID</div>
+                      <div className="mt-1 font-mono font-medium text-[#0F172A] break-all">{member?.org_id}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                      <div className="text-[#64748B]">Assigned Role</div>
+                      <div className="mt-1">
+                        <StatusBadge tone="info" label={member?.role || "member"} showIcon={false} />
+                      </div>
+                    </div>
+                  </div>
+                </SurfaceCard>
 
                 {member?.role === "admin" && (
                   <>
-                    <form onSubmit={(e) => void handleInviteMember(e)} className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3 text-xs">
-                      <h3 className="text-sm font-semibold flex items-center gap-2">
-                        <UserPlus className="h-4 w-4 text-[#54D9BB]" /> Invite Authorized Engineer, Reviewer, or Approver
+                    <SurfaceCard className="p-5 space-y-3 text-xs">
+                      <h3 className="text-sm font-semibold text-[#0F172A] flex items-center gap-2">
+                        <UserPlus className="h-4 w-4 text-[#2563EB]" /> Invite Authorized Engineer, Reviewer, or Approver
                       </h3>
-                      <div className="grid gap-3 sm:grid-cols-3">
+                      <form onSubmit={(e) => void handleInviteMember(e)} className="grid gap-3 sm:grid-cols-3">
                         <input
                           type="email"
                           required
                           value={inviteEmail}
                           onChange={(e) => setInviteEmail(e.target.value)}
                           placeholder="colleague@utility-lab.org"
-                          className="rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5"
+                          className={inputClass}
                         />
                         <select
                           value={inviteRole}
                           onChange={(e) => setInviteRole(e.target.value as "engineer" | "reviewer" | "approver")}
-                          className="rounded border border-[#263547] bg-[#0B111B] px-3 py-1.5"
+                          className={selectClass}
                         >
                           <option value="engineer">Engineer</option>
                           <option value="reviewer">Reviewer</option>
                           <option value="approver">Approver</option>
                         </select>
-                        <button type="submit" className="rounded bg-[#54D9BB] px-4 py-1.5 font-semibold text-[#0B111B]">
+                        <button type="submit" className={btnPrimaryClass}>
                           Invite Member
                         </button>
-                      </div>
-                    </form>
+                      </form>
+                    </SurfaceCard>
 
-                    <div className="rounded-lg border border-[#263547] bg-[#141F2E] p-5 space-y-3 text-xs">
-                      <h3 className="text-sm font-semibold">Organization Access Requests</h3>
+                    <SurfaceCard className="p-5 space-y-3 text-xs">
+                      <h3 className="text-sm font-semibold text-[#0F172A]">Organization Access Requests</h3>
                       {adminRequests.length === 0 ? (
-                        <p className="text-[#94A3B8]">No access requests submitted for this organization.</p>
+                        <p className="text-[#64748B]">No access requests submitted for this organization.</p>
                       ) : (
                         adminRequests.map((req) => (
-                          <div key={req.id} className="space-y-2 rounded border border-[#263547] bg-[#0B111B] p-3">
+                          <div key={req.id} className="space-y-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div>
-                                <span className="font-semibold">{req.profile?.full_name || req.user_id}</span> ·{" "}
-                                <span className="text-[#94A3B8]">{req.profile?.designation || "Operator"}</span> ·{" "}
-                                <span className="font-mono text-[#E8B35A]">{req.status}</span>
+                                <span className="font-semibold text-[#0F172A]">{req.profile?.full_name || req.user_id}</span> ·{" "}
+                                <span className="text-[#64748B]">{req.profile?.designation || "Operator"}</span> ·{" "}
+                                <StatusBadge tone={toneFromDecision(req.status)} label={req.status} showIcon={false} />
                               </div>
                               {req.status === "pending" && (
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
                                   <select
                                     value={reqRoleMap[req.id] || "engineer"}
                                     onChange={(e) =>
@@ -1402,7 +1537,7 @@ export function Dashboard({ session }: { session: Session }) {
                                         [req.id]: e.target.value as "engineer" | "reviewer" | "approver",
                                       })
                                     }
-                                    className="rounded border border-[#263547] bg-[#141F2E] px-2 py-1"
+                                    className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-xs"
                                   >
                                     <option value="engineer">engineer</option>
                                     <option value="reviewer">reviewer</option>
@@ -1411,14 +1546,14 @@ export function Dashboard({ session }: { session: Session }) {
                                   <button
                                     type="button"
                                     onClick={() => void handleReviewAccessRequest(req.id, "approved")}
-                                    className="rounded bg-[#54D9BB] px-2.5 py-1 font-semibold text-[#0B111B]"
+                                    className={btnPrimaryClass}
                                   >
                                     Approve
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => void handleReviewAccessRequest(req.id, "rejected")}
-                                    className="rounded border border-[#FF7777]/40 px-2.5 py-1 text-[#FF7777]"
+                                    className={btnDangerClass}
                                   >
                                     Reject
                                   </button>
@@ -1431,13 +1566,13 @@ export function Dashboard({ session }: { session: Session }) {
                                 value={rationaleMap[req.id] || ""}
                                 onChange={(e) => setRationaleMap({ ...rationaleMap, [req.id]: e.target.value })}
                                 placeholder="Access review rationale"
-                                className="w-full rounded border border-[#263547] bg-[#141F2E] px-2.5 py-1"
+                                className={inputClass}
                               />
                             )}
                           </div>
                         ))
                       )}
-                    </div>
+                    </SurfaceCard>
                   </>
                 )}
               </div>

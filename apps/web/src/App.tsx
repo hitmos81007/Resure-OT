@@ -1,9 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { Session } from "@supabase/supabase-js";
-import { KeyRound, ShieldCheck } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { AuthLanding } from "./AuthLanding";
 import { Dashboard } from "./Dashboard";
 import { PublicDemoLab } from "./PublicDemoLab";
+import {
+  AlertBanner,
+  BrandLogo,
+  LabBoundaryBanner,
+  SurfaceCard,
+  btnPrimaryClass,
+  inputClass,
+} from "./components/ui";
 import { supabase } from "./supabaseClient";
 
 export function App() {
@@ -66,72 +74,56 @@ export function App() {
 
   if (passwordRecoveryMode && session) {
     return (
-      <div className="min-h-screen bg-[#0B111B] text-[#E2E8F0] flex flex-col">
-        <div className="border-b border-[#263547] bg-[#141F2E] px-4 py-2 text-center text-xs text-[#94A3B8]">
-          Controlled benchmark lab — not connected to a production grid.
-        </div>
+      <div className="min-h-screen bg-[#F5F7FA] text-[#0F172A] flex flex-col">
+        <LabBoundaryBanner />
         <div className="flex-1 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#263547] bg-[#141F2E] p-6 space-y-4 shadow-xl">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-[#54D9BB]" />
-              <span className="font-semibold">ReSure-OT</span>
-            </div>
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <KeyRound className="h-4 w-4 text-[#54D9BB]" />
+          <SurfaceCard className="w-full max-w-md p-6 space-y-4 shadow-md">
+            <BrandLogo />
+            <div className="flex items-center gap-2 border-t border-[#E2E8F0] pt-4 text-sm font-semibold text-[#0F172A]">
+              <KeyRound className="h-4 w-4 text-[#2563EB]" />
               Set New Password
             </div>
-            <p className="text-xs text-[#94A3B8]">
-              Enter a new password for <span className="font-mono text-[#E2E8F0]">{session.user.email}</span>.
+            <p className="text-xs text-[#64748B]">
+              Enter a new password for{" "}
+              <span className="font-mono font-medium text-[#0F172A]">{session.user.email}</span>.
             </p>
-            {recoveryError && (
-              <div className="rounded border border-[#FF7777]/40 bg-[#FF7777]/10 p-3 text-xs text-[#FF7777]">
-                {recoveryError}
-              </div>
-            )}
-            {recoveryNotice && (
-              <div className="rounded border border-[#54D9BB]/40 bg-[#54D9BB]/10 p-3 text-xs text-[#54D9BB]">
-                {recoveryNotice}
-              </div>
-            )}
+            {recoveryError && <AlertBanner tone="error">{recoveryError}</AlertBanner>}
+            {recoveryNotice && <AlertBanner tone="success">{recoveryNotice}</AlertBanner>}
             <form onSubmit={(e) => void handleUpdatePassword(e)} className="space-y-3">
               <label className="block text-xs">
-                <span className="text-[#94A3B8]">New Password</span>
+                <span className="font-medium text-[#0F172A]">New Password</span>
                 <input
                   type="password"
                   required
                   minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="mt-1 w-full rounded border border-[#263547] bg-[#0B111B] px-3 py-2 text-sm"
+                  className={`mt-1 ${inputClass}`}
                 />
               </label>
               <label className="block text-xs">
-                <span className="text-[#94A3B8]">Confirm New Password</span>
+                <span className="font-medium text-[#0F172A]">Confirm New Password</span>
                 <input
                   type="password"
                   required
                   minLength={8}
                   value={confirmNewPassword}
                   onChange={(e) => setConfirmNewPassword(e.target.value)}
-                  className="mt-1 w-full rounded border border-[#263547] bg-[#0B111B] px-3 py-2 text-sm"
+                  className={`mt-1 ${inputClass}`}
                 />
               </label>
-              <button
-                type="submit"
-                disabled={recoveryLoading}
-                className="w-full rounded-md bg-[#54D9BB] py-2 text-xs font-semibold text-[#0B111B] disabled:opacity-50"
-              >
+              <button type="submit" disabled={recoveryLoading} className={`w-full ${btnPrimaryClass}`}>
                 {recoveryLoading ? "Updating Password..." : "Update Password & Continue"}
               </button>
               <button
                 type="button"
                 onClick={() => setPasswordRecoveryMode(false)}
-                className="w-full text-center text-xs text-[#94A3B8] hover:text-[#E2E8F0]"
+                className="w-full text-center text-xs font-medium text-[#64748B] hover:text-[#0F172A]"
               >
                 Cancel
               </button>
             </form>
-          </div>
+          </SurfaceCard>
         </div>
       </div>
     );
